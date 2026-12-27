@@ -31,7 +31,7 @@ function focusPair(node){
  const r=node.getBoundingClientRect(),[w,h]=viewport();
  if(w&&h&&(r.top<0||r.bottom>h||r.left<0||r.right>w))node.scrollIntoView({block:"nearest",inline:"nearest"});
 }
-let loginName=provider.savedLogin(),loginStep=loginName?"password":"name",registerPending=false;
+let loginName="",loginStep="name",registerPending=false;
 function validEntry(){const value=$("pin").value;return loginStep==="name"?value.trim().length>0:value.length>0;}
 function updatePairReady(jump=false){
  const ready=validEntry();$("pair-submit").classList.toggle("ready",ready);
@@ -41,7 +41,7 @@ function paintLogin(){
  const password=loginStep==="password",field=$("pin");registerPending=false;
  safeText($("pair-title"),password?"Въведи парола":"Въведи ID");
  safeText($("pair-subtitle"),password?"ID: "+loginName:"Потребителско име на tPLAY");
- field.type=password?"password":"text";field.value=password?"":loginName;field.placeholder=password?"••••••":"ID";
+ field.type=password?"password":"text";field.value="";field.placeholder=password?"Парола":"ID";
  field.setAttribute("aria-label",password?"Парола":"Потребителско име");
  safeText($("pair-clear"),password?"Назад":"Изчисти");safeText($("pair-submit"),password?"Вход":"Напред");safeText($("pair-error"),"");updatePairReady();
 }
@@ -84,10 +84,10 @@ $("pair-form").addEventListener("submit",async e=>{
  e.preventDefault();if(pairBusy)return;const value=$("pin").value,button=$("pair-submit");
  if(!validEntry()){safeText($("pair-error"),loginStep==="name"?"Въведи ID.":"Въведи парола.");return;}
  if(loginStep==="name"){
-  try{loginName=value.trim();provider.saveLogin(loginName);loginStep="password";paintLogin();syncPairRemote();}catch(err){safeText($("pair-error"),err.message);}return;
+  loginName=value.trim();loginStep="password";paintLogin();syncPairRemote();return;
  }
  pairBusy=true;button.disabled=true;button.classList.add("checking");button.setAttribute("aria-busy","true");safeText(button,"Проверка…");
- try{await provider.login(loginName,value,registerPending);registerPending=false;$("pin").value="";safeText($("pair-error"),"");await start();}
+ try{const result=await provider.login(loginName,value,registerPending);registerPending=false;$("pin").value="";loginName="";loginStep="name";safeText($("pair-error"),"");await start();if(!result.remembered)status("Браузърът не успя да запомни сесията. При следващо отваряне ще е необходим вход.");}
  catch(err){registerPending=err.registrationRequired===true;safeText($("pair-error"),err.message);if(!registerPending)$("pin").value="";}
  finally{pairBusy=false;button.disabled=false;button.classList.remove("checking");button.removeAttribute("aria-busy");safeText(button,registerPending?"Добави устройство":"Вход");updatePairReady();if(pairRemoteActive())focusPair(button);}
 });
@@ -225,10 +225,11 @@ async function start(){
   resetPlayback();$("pairing").hidden=false;$("app").hidden=true;setRemote(false);remoteInitialized=false;syncPairRemote();safeText($("pair-error"),err.message);
  }finally{startBusy=false;}
 }
-$("refresh").onclick=async()=>{try{await provider.refresh();await start();}catch(err){if(!provider.isConnected())await start();else status(err.message);}};
-$("logout").onclick=async()=>{provider.logout();loginStep=loginName?"password":"name";paintLogin();await start();};
-// A session lives only in this page. No local server heartbeat is needed.
-setInterval(()=>{if(!$("app").hidden&&!provider.isConnected()){loginStep=loginName?"password":"name";paintLogin();start();safeText($("pair-error"),"Сесията изтече. Влез отново.");}},8000);
+$("refresh").onclick=async()=>{try{await provider.refresh();await start();}catch(err){if(!provider.isConnected()){blankLogin();await start();safeText($("pair-error"),err.message);}else status(err.message);}};
+function blankLogin(){loginName="";loginStep="name";paintLogin();}
+$("logout").onclick=async()=>{const cleared=provider.logout();blankLogin();await start();if(cleared===false)safeText($("pair-error"),"Браузърът не потвърди изтриването на сесията. Изчисти данните на сайта.");};
+// Only the successful device token is remembered, never the entered password.
+setInterval(()=>{if(!$("app").hidden&&!provider.isConnected()){blankLogin();start();safeText($("pair-error"),"Сесията изтече. Влез отново.");}},8000);
 $("search").addEventListener("input",e=>{state.query=e.target.value;renderChannels()});
 function stopVideo(){
  if(state.hls){state.hls.destroy();state.hls=null;}
@@ -856,7 +857,7 @@ document.addEventListener("keydown",event=>{
 });
 $("diagnostics").onclick=()=>{
  const d=$("diagnostic-details");d.replaceChildren();
- const data=[["Версия","2.0 HTML5"],["User-Agent",navigator.userAgent],["Прозорец / екран",(window.innerWidth||"?")+"×"+(window.innerHeight||"?")+" / "+(window.screen?.width||"?")+"×"+(window.screen?.height||"?")],["Native HLS",video.canPlayType("application/vnd.apple.mpegurl")||"не"],["MSE",typeof MediaSource!=="undefined"?"да":"не"],["HLS.js",window.Hls?"зареден":"при нужда"],["Плеър",state.mode],["Етап",state.playbackStage],["Режим дистанционно",state.remote?"включен":"изключен"],["Автоматичен избор",startupMode.source],["Вход за навигация",state.lastInput||"—"],["Последна посока",state.lastDirection],["Последен бутон",state.lastKey],["Мишка",String(state.mouseMoves)+" движения"],["Последна грешка",state.playbackError]];
+ const data=[["Версия","2.2 HTML5"],["User-Agent",navigator.userAgent],["Прозорец / екран",(window.innerWidth||"?")+"×"+(window.innerHeight||"?")+" / "+(window.screen?.width||"?")+"×"+(window.screen?.height||"?")],["Native HLS",video.canPlayType("application/vnd.apple.mpegurl")||"не"],["MSE",typeof MediaSource!=="undefined"?"да":"не"],["HLS.js",window.Hls?"зареден":"при нужда"],["Плеър",state.mode],["Етап",state.playbackStage],["Режим дистанционно",state.remote?"включен":"изключен"],["Автоматичен избор",startupMode.source],["Вход за навигация",state.lastInput||"—"],["Последна посока",state.lastDirection],["Последен бутон",state.lastKey],["Мишка",String(state.mouseMoves)+" движения"],["Последна грешка",state.playbackError]];
  data.push(...provider.diagnostics().map(([path,value])=>["API · "+path,value]));
  const liveIds={"Вход за навигация":"diag-input","Последна посока":"diag-direction","Последен бутон":"diag-key","Мишка":"diag-mouse"};
  for(const [k,v] of data){const dd=el("dd","",v);if(liveIds[k])dd.id=liveIds[k];d.append(el("dt","",k),dd);}
@@ -865,4 +866,10 @@ $("diagnostics").onclick=()=>{
  $("browser-test-status").hidden=true;$("dialog").hidden=false;refreshBrowserDiagnostics();updateMotionDiagnostics(true);$("close-diagnostics").focus();
 };
 $("close-diagnostics").onclick=()=>{$("dialog").hidden=true;$("diagnostics").focus();};
-start();
+async function boot(){
+ let failure="";
+ try{await provider.restore();}catch(err){failure=err.message;}
+ await start();
+ if(failure&&!provider.isConnected())safeText($("pair-error"),failure);
+}
+boot();

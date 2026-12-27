@@ -1,9 +1,11 @@
 /* Direct browser client for the authenticated provider web API.
- * No relay, cookies, hard-coded credentials, persistent tokens or automatic registration. */
+ * No relay, cookies, hard-coded passwords or automatic registration.
+ * Remember only a successful device session in this browser until logout or expiry. */
 (function(root,factory){const result=factory();if(typeof module==="object"&&module.exports)module.exports=result;else root.AmeelaProvider=result;})(typeof globalThis!=="undefined"?globalThis:this,function(){
 "use strict";
 const BASE="https://telekabel.like.tv/v2/";
 const KEY="ameelaStandaloneAccountV2";
+const SESSION_KEY="peTestRememberedSessionV22";
 const MAX_DAYS=365;
 const isObj=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
 const uniq=a=>Array.from(new Set(a));
@@ -92,7 +94,19 @@ function createClient({fetch:fetcher,storage,crypto:crypt,now=()=>Date.now()/100
    try{return await res.json();}catch{throw error("tPLAY не върна валиден JSON.",0,path);}
   }catch(e){if(e.stage||e.httpStatus)throw e;report.set(path.replace(/\d{1,12}(?=\/|$)/g,"{id}"),"Недостъпно / CORS");throw error("Връзката с tPLAY е блокирана или недостъпна ("+path.replace(/\d{1,12}(?=\/|$)/g,"{id}")+"). Възможна причина: CORS или мрежова грешка.",0,path);}finally{clearTimeout(timer);}
  }
- function logout(){session=null;epoch++;connections++;guideCache.clear();refreshLock=null;}
+ function clearRemembered(){
+  try{if(storage.removeItem)storage.removeItem(SESSION_KEY);else storage.setItem(SESSION_KEY,"");return !storage.getItem(SESSION_KEY);}catch{return false;}
+ }
+ function readRemembered(){
+  try{const raw=storage.getItem(SESSION_KEY);if(!raw)return null;const v=JSON.parse(raw);
+   if(isObj(v)&&tokenOK(v.token)&&(v.expiry===null||Number.isFinite(v.expiry))&&(v.expiry===null||v.expiry>now()))return {token:v.token,expiry:v.expiry};
+  }catch{}
+  clearRemembered();return null;
+ }
+ function remember(s){
+  try{const value=JSON.stringify({token:s.token,expiry:s.expiry});storage.setItem(SESSION_KEY,value);return storage.getItem(SESSION_KEY)===value;}catch{return false;}
+ }
+ function logout(){session=null;epoch++;connections++;guideCache.clear();refreshLock=null;return clearRemembered();}
  function active(){if(session&&session.expiry!=null&&session.expiry<=now())logout();return session;}
  function requireSession(){const s=active();if(!s)throw error("Сесията е приключила. Влез отново.",401);return s;}
  async function catalog(token){
@@ -100,11 +114,25 @@ function createClient({fetch:fetcher,storage,crypto:crypt,now=()=>Date.now()/100
   let cats=null;try{cats=await request("channels/categories",{token,params:{includes:"images.blackback,images.whiteback",channels_order:"num"}});}catch(e){/* Fall back only to categories present in the authorized channel list. */}
   return {channels,categories:buildCategories(cats,channels)};
  }
+ async function restore(){
+  if(loginBusy||active())return !!active();
+  const saved=readRemembered();if(!saved)return false;
+  loginBusy=true;const generation=connections;
+  try{
+   const data=await catalog(saved.token);
+   if(generation!==connections)return false;
+   if(saved.expiry!==null&&saved.expiry<=now()){clearRemembered();return false;}
+   session={...saved,...data};epoch++;return true;
+  }catch(e){
+   if(generation===connections&&(e.httpStatus===401||e.httpStatus===403)){clearRemembered();throw error("Запомнената сесия вече не е валидна. Влез отново.",e.httpStatus);}
+   throw e;
+  }finally{loginBusy=false;}
+ }
  async function login(name,password,allowRegister=false){
   if(loginBusy)throw error("Входът вече се обработва.");
   loginBusy=true;try{
    name=String(name||"").trim();if(!name||name.length>200||typeof password!=="string"||password.length<1||password.length>200)throw error("Въведи потребителско име и парола.");
-   logout();const generation=connections;const config=read();config.login=name;let binding=config.devices.find(x=>x.login===name);write(config);
+   logout();const generation=connections;const config=read();let binding=config.devices.find(x=>x.login===name);write(config);
    const auth=objectWith(await request("auth/login",{body:{login:name,password}}),"access_token"),initial=auth?.access_token;
    password="";if(!tokenOK(initial))throw error("Входът не върна валиден токен.");
    const list=records(await request("users/self/devices",{token:initial}),["devices","results","result","data","items","response"]);
@@ -123,10 +151,12 @@ function createClient({fetch:fetcher,storage,crypto:crypt,now=()=>Date.now()/100
    const final=objectWith(await request("auth/device",{body:{device_id:id}}),"access_token");
    if(!tokenOK(final?.access_token)||final.access_token===initial||uuid(final.device?.id)!==id)throw error("Не е получена потвърдена сесия за това устройство.");
    const data=await catalog(final.access_token);if(generation!==connections)throw error("Входът е прекъснат.");
-   session={token:final.access_token,expiry:stamp(final.expired),...data};epoch++;return {count:data.channels.length};
+   config.login=name;write(config);
+   session={token:final.access_token,expiry:stamp(final.expired),...data};epoch++;
+   const remembered=remember(session);return {count:data.channels.length,remembered};
   }finally{loginBusy=false;}
  }
- async function refresh(){const s=requireSession();if(refreshLock)return refreshLock;refreshLock=(async()=>{const data=await catalog(s.token);if(active()!==s)throw error("Сесията е променена.",401);Object.assign(s,data);guideCache.clear();return data;})().finally(()=>{refreshLock=null;});return refreshLock;}
+ async function refresh(){const s=requireSession();if(refreshLock)return refreshLock;refreshLock=(async()=>{try{const data=await catalog(s.token);if(active()!==s)throw error("Сесията е променена.",401);Object.assign(s,data);guideCache.clear();return data;}catch(e){if(session===s&&(e.httpStatus===401||e.httpStatus===403))logout();throw e;}})().finally(()=>{refreshLock=null;});return refreshLock;}
  async function guide(id,date){const s=requireSession(),c=s.channels.find(x=>x.id===id);if(!c)throw error("Каналът не е в профила.",403);
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw error("Невалидна дата.");
   const key=id+":"+date,cache=guideCache.get(key);let programs;
@@ -148,7 +178,7 @@ function createClient({fetch:fetcher,storage,crypto:crypt,now=()=>Date.now()/100
   const u=new URL(path,"https://internal.invalid/"),m=u.pathname.match(/^\/api\/(guide|stream)\/(\d{1,12})$/);
   if(!m)throw error("Непозната вътрешна заявка.");return m[1]==="guide"?guide(m[2],u.searchParams.get("date")||""):stream(m[2],u.searchParams.get("ts"));
  }
- return {api,login,logout,refresh,savedLogin:()=>read().login,saveLogin:name=>{const c=read();c.login=String(name).trim().slice(0,200);write(c);},diagnostics:()=>[...report],isConnected:()=>!!active()};
+ return {api,login,restore,logout,refresh,savedLogin:()=>read().login,diagnostics:()=>[...report],isConnected:()=>!!active()};
 }
 return {createClient,normalizeChannels,buildCategories,normalizeSchedule,eligible};
 });
