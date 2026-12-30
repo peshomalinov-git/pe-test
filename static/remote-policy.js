@@ -59,31 +59,39 @@
  // Browser scripts cannot reposition the real system pointer. Suppress inward
  // movement on the affected axis after reaching a viewport edge, so the user
  // can move it back into the page without changing the marked row/column.
- function edgeRecovery(){
-  let edge=null;
+ function edgeRecovery({zone=80}={}){
+  // Arm before the physical boundary, while movement events still arrive.
+  // Track both axes independently so recovering from a corner never loses focus.
+  let edges={x:null,y:null},latest=null;
   const distance=(side,p,w,h)=>({top:p.y,bottom:h-1-p.y,left:p.x,right:w-1-p.x})[side];
-  const inward=(side,dx,dy)=>({top:dy,bottom:-dy,left:dx,right:-dx})[side];
-  const vertical=side=>side==="top"||side==="bottom";
-  const limit=(side,w,h)=>Math.max(16,Math.min(56,Math.round((vertical(side)?h:w)*.05)));
+  const active=()=>edges[latest]||edges.x||edges.y||null;
+  const band=size=>Math.max(12,Math.min(zone,Math.floor(size/5)));
   return {
-   reset(){edge=null;},
-   active(){return edge;},
+   reset(){edges={x:null,y:null};latest=null;},
+   active,
    update(p,w,h,dx,dy,leaving=false){
-    if(!p||![p.x,p.y,w,h,dx,dy].every(Number.isFinite)||w<80||h<80)return {consume:false,edge};
-    if(edge){
-     const amount=inward(edge,dx,dy),other=vertical(edge)?Math.abs(dx):Math.abs(dy);
-     const dist=distance(edge,p,w,h),recovering=amount>0&&amount>=other;
-     if(dist>=limit(edge,w,h)){
-      edge=null;if(recovering)return {consume:true,edge,recovered:true};
-     }else if(recovering)return {consume:true,edge};
-     // A real relative movement towards the edge still counts. Movement on
-     // the perpendicular axis remains available, even alongside an edge.
+    if(!p||![p.x,p.y,w,h,dx,dy].every(Number.isFinite)||w<80||h<80)return {consume:false,edge:active()};
+    if(!dx&&!dy)return {consume:false,edge:active()};
+    const axis=Math.abs(dx)>=Math.abs(dy)?"x":"y",delta=axis==="x"?dx:dy;
+    const outward=axis==="x"?(delta<0?"left":"right"):(delta<0?"top":"bottom");
+    const opposite=axis==="x"?(delta<0?"right":"left"):(delta<0?"bottom":"top");
+    const size=axis==="x"?w:h,limit=band(size);
+    // The first event after a screen change can already be moving inward
+    // from a hard edge. Reconstruct the prior position rather than losing it.
+    const previous={x:p.x-dx,y:p.y-dy};
+    if(!edges[axis]&&distance(opposite,previous,w,h)<=8)edges[axis]=opposite;
+    if(edges[axis]===opposite){
+     latest=axis;
+     if(distance(opposite,p,w,h)>=limit){edges[axis]=null;return {consume:true,edge:active(),recovered:true};}
+     return {consume:true,edge:active()};
     }
-    if(dx||dy){
-     const candidate=Math.abs(dx)>=Math.abs(dy)?(dx<0?"left":"right"):(dy<0?"top":"bottom");
-     if(distance(candidate,p,w,h)<=(leaving?14:4))edge=candidate;
+    // Do not block perpendicular navigation. Clear a stale arm when that
+    // axis is already outside the recovery zone (e.g. diagonal movement).
+    for(const a of ["x","y"]){
+     if(edges[a]&&distance(edges[a],p,w,h)>=band(a==="x"?w:h))edges[a]=null;
     }
-    return {consume:false,edge};
+    if(distance(outward,p,w,h)<limit||leaving&&distance(outward,p,w,h)<=limit){edges[axis]=outward;latest=axis;}
+    return {consume:false,edge:active()};
    }
   };
  }

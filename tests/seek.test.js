@@ -22,3 +22,10 @@ test("short press, throttled repeat, acceleration after five seconds, reset upon
  assert.equal(hold.step(1,5700,false),20);
  assert.equal(hold.step(1,8000,true),20);
 });
+
+test("programme bar uses full scheduled duration, not elapsed live time",()=>{
+ assert.deepEqual(p.programmeScale(6900,4288,4288),{max:6900,available:4288,value:4288});
+ assert.deepEqual(p.programmeScale(6900,4288,6900),{max:6900,available:4288,value:4288});
+ assert.deepEqual(p.programmeScale(1800,1800,900),{max:1800,available:1800,value:900});
+ assert.deepEqual(p.programmeScale(1200,0,20),{max:1200,available:0,value:0});
+});

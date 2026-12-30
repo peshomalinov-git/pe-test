@@ -23,6 +23,14 @@ function format(seconds){
  const t=Math.max(0,Math.floor(Number(seconds)||0)),h=Math.floor(t/3600),m=Math.floor(t/60)%60,s=t%60;
  return (h?h+":":"")+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0");
 }
+// All programme positions share the EPG duration, but the selectable limit
+// stops at the current live time. Never divide the played time by itself.
+function programmeScale(length,limit,position){
+ const max=Math.max(1,Math.floor(Number(length)||0));
+ const available=Math.max(0,Math.min(max,Math.floor(Number(limit)||0)));
+ const value=Math.max(0,Math.min(available,Math.round(Number(position)||0)));
+ return {max,available,value};
+}
 // Repeat is throttled so rapid keyboard autorepeat cannot jump many minutes at once.
 function hold({interval=450,accelerate=5000,releaseGap=1000}={}){
  let direction=null,started=0,lastInput=-Infinity,lastStep=-Infinity;
@@ -33,5 +41,5 @@ function hold({interval=450,accelerate=5000,releaseGap=1000}={}){
   lastStep=now;return dir*(now-started>=accelerate?60:20);
  }};
 }
-return {ranges,target,format,hold};
+return {ranges,target,format,hold,programmeScale};
 });

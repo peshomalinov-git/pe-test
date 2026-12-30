@@ -75,6 +75,12 @@ assert.equal(ids.pin.value,"");assert.equal(run("loginStep"),"name");
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const key=(name,code,repeat=false)=>document.handlers.keydown[0]({key:name,keyCode:code,repeat,preventDefault(){},stopPropagation(){}});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function remoteOk(target,echo=false){
+ // Actual VEWD trace: mouse down/up but no corresponding click.
+ mockNow+=250;document.handlers.mousedown[0]({button:0,target,isTrusted:true,preventDefault(){}});
+ mockNow+=20;document.handlers.mouseup[0]({button:0,target,isTrusted:true,preventDefault(){}});
+ if(echo){let suppressed=false;mockNow+=1;document.handlers.click[0]({isTrusted:true,target,preventDefault(){},stopImmediatePropagation(){suppressed=true;}});assert.equal(suppressed,true);}
+}
 (async()=>{
  await run("boot()");assert.equal(restoreCalls,1);
  assert.equal(ids.categories.children.length,5,"one real All group and no synthetic duplicate");
@@ -148,6 +154,17 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  assert.equal(run('favorites.has("2")'),true);
  document.handlers.click[0]({isTrusted:true,target:ptr,preventDefault(){},stopImmediatePropagation(){}});
  assert.equal(streamCalls,priorStreams);
+ // Remote long OK with no native click still toggles once and does not play.
+ run("setRemote(true)");ids.channels.children[1].focus();mockNow+=250;
+ document.handlers.mousedown[0]({button:0,target:ids.video,isTrusted:true,preventDefault(){}});
+ await pause(720);document.handlers.mouseup[0]({button:0,target:ids.video,isTrusted:true,preventDefault(){}});
+ assert.equal(run('favorites.has("2")'),false);assert.equal(streamCalls,priorStreams);
+ // Re-add using the remote long-press path and a trailing native click.
+ ids.channels.children[1].focus();mockNow+=250;
+ document.handlers.mousedown[0]({button:0,target:ids.video,isTrusted:true,preventDefault(){}});
+ await pause(720);document.handlers.mouseup[0]({button:0,target:ids.video,isTrusted:true,preventDefault(){}});
+ document.handlers.click[0]({isTrusted:true,target:ids.video,preventDefault(){},stopImmediatePropagation(){}});
+ assert.equal(run('favorites.has("2")'),true);assert.equal(streamCalls,priorStreams);run("setRemote(false)");mockNow+=250;
  // A short keypad OK still changes channel on release.
  ids.channels.children[1].focus();key("Enter",13);
  document.handlers.keyup[0]({key:"Enter",keyCode:13,preventDefault(){},stopPropagation(){}});
@@ -157,11 +174,17 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const liveRow=ids["guide-items"].querySelector(".current");assert(liveRow);liveRow.click();await flush();assert.equal(run("state.fullView"),true);key("ArrowDown",40);await flush();
  assert.equal(ids["program-dialog"].hidden,false);assert.equal(ids["play-archive"].hidden,true);
  assert.equal(run("state.detailChannel.id"),"2");assert.equal(ids["program-favorite"]["aria-pressed"],"true");
- ids["program-favorite"].click();assert.equal(run('favorites.has("2")'),false);assert.equal(ids["program-dialog"].hidden,false);
+ // VEWD's OK fires down/up even when the OS cursor is over the video, not the focused favourite.
+ run("setRemote(true)");ids["program-favorite"].focus();
+ remoteOk(ids.video);assert.equal(run('favorites.has("2")'),false);assert.equal(ids["program-dialog"].hidden,false);
  key("ArrowDown",40);assert.equal(ids["program-dialog"].hidden,false);assert.equal(document.activeElement,ids["close-program"]);key("ArrowUp",38);
- ids["program-favorite"].click();assert.equal(run('favorites.has("2")'),true);assert.equal(ids["program-dialog"].hidden,false);
- ids["close-program"].click();assert.equal(ids["program-dialog"].hidden,true);
- assert.equal(streamCalls,beforeInfo);key("ArrowUp",38);
+ ids["program-favorite"].focus();remoteOk(ids.video,true);assert.equal(run('favorites.has("2")'),true);assert.equal(ids["program-dialog"].hidden,false);
+ ids["close-program"].focus();remoteOk(ids.video,true);assert.equal(ids["program-dialog"].hidden,true);
+ // The trailing click must not pause the player after Close changes the surface.
+ assert.equal(run("state.userPaused"),false);
+ remoteOk(ids.video);assert.equal(run("state.userPaused"),true);
+ remoteOk(ids.video,true);assert.equal(run("state.userPaused"),false);
+ run("setRemote(false)");assert.equal(streamCalls,beforeInfo);key("ArrowUp",38);
  // Desktop right-click remains available and does not change the playing channel.
  const first=ids.channels.children[0];first.oncontextmenu({preventDefault(){}});
  assert.equal(run('favorites.has("1")'),true);assert.equal(streamCalls,beforeInfo);
@@ -193,10 +216,10 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  mouse(100,0,0,-50);assert.equal(document.activeElement,ids.categories.children[1]);
  assert.equal(ids["cursor-edge-hint"].hidden,false);assert.equal(run('edgeRecovery.active()'),"top");
  mouse(100,10,0,10);assert.equal(document.activeElement,ids.categories.children[1]);
- mouse(100,32,0,22);assert.equal(document.activeElement,ids.categories.children[1]);assert.equal(ids["cursor-edge-hint"].hidden,true);
- mouse(100,31,0,-1);assert.equal(document.activeElement,ids.categories.children[0]);
+ mouse(100,82,0,72);assert.equal(document.activeElement,ids.categories.children[1]);assert.equal(ids["cursor-edge-hint"].hidden,true);
+ mouse(100,81,0,-1);assert.equal(document.activeElement,ids.categories.children[0]);
  // A real key bypasses the edge mechanism and is useful even at the boundary.
- ids.categories.children[3].focus();mouse(100,0,0,-31);mockNow+=200;key("Unidentified",38);
+ ids.categories.children[3].focus();mouse(100,0,0,-81);mockNow+=200;key("Unidentified",38);
  assert.equal(document.activeElement,ids.categories.children[1]);assert.equal(ids["cursor-edge-hint"].hidden,true);
  assert.equal(streamCalls,beforeInfo);
  // In-play seek uses real TimeRanges, not fake lengths; OK / Back has the new pause semantics.
@@ -207,6 +230,14 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const beforeSeek=streamCalls;mockNow+=1000;key("ArrowLeft",37);assert.equal(ids.video.currentTime,280);
  mockNow+=1000;key("ArrowRight",39);assert.equal(ids.video.currentTime,300);
  assert.equal(streamCalls,beforeSeek);assert.equal(ids["watch-slider"].disabled,false);
+ // The live slider spans the entire scheduled programme, not just elapsed time.
+ run('playbackGuide={id:state.selected.id,programs:'+JSON.stringify([fixture[3]])+'};updateTransport()');
+ const liveScale=run('programmeTimeline()');assert(liveScale.limit<liveScale.length);
+ assert.equal(Number(ids["watch-slider"].max),liveScale.length);
+ assert(Number(ids["watch-slider"].value)<Number(ids["watch-slider"].max));
+ ids["watch-slider"].value=String(liveScale.length);for(const fn of ids["watch-slider"].handlers.input||[])fn();
+ assert(Number(ids["watch-slider"].value)<=Math.floor(run('programmeTimeline().limit')));
+ run('sliderDragging=false;updateTransport()');
  key("Enter",13);assert.equal(run("state.userPaused"),true);assert.equal(ids["watch-stop"].hidden,false);
  key("Enter",13);assert.equal(run("state.userPaused"),false);
  key("ArrowDown",40);await flush();assert.equal(ids["program-dialog"].hidden,false);
@@ -224,13 +255,15 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  key("ArrowDown",40);await flush();assert.equal(ids["program-dialog"].hidden,false);assert.equal(ids["program-live"].hidden,false);
  key("ArrowDown",40);assert.equal(ids["program-dialog"].hidden,false);
  ids["program-favorite"].click();assert.equal(ids["program-dialog"].hidden,false);
- ids["program-live"].click();await flush();assert.equal(ids["program-dialog"].hidden,true);assert.equal(run("state.archiveProgram"),null);assert.equal(streams.at(-1),"/api/stream/1");
+ run("setRemote(true)");ids["program-live"].focus();const countBeforeLive=streamCalls;
+ remoteOk(ids["program-favorite"],true);await flush();assert.equal(ids["program-dialog"].hidden,true);assert.equal(run("state.archiveProgram"),null);assert.equal(streams.at(-1),"/api/stream/1");assert.equal(streamCalls,countBeforeLive+1);run("setRemote(false)");
  key("ArrowUp",38);
  // Programme duration is independent of the rolling 30-second media window.
  ids.channels.children[0].focus();await pause(200);pastRow().click();await flush();
  ids.video.seekable={length:1,start:()=>100,end:()=>130};ids.video.currentTime=105;
  for(const fn of ids.video.handlers.loadedmetadata||[])fn();
  assert.equal(ids["watch-duration"].textContent,"30:00");
+ assert.equal(ids["watch-slider"].max,"1800");
  assert.equal(ids["watch-position"].textContent,"00:05");
  ids.video.seekable={length:1,start:()=>130,end:()=>160};ids.video.currentTime=135;
  for(const fn of ids.video.handlers.timeupdate||[])fn();
@@ -278,6 +311,10 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  ids["watch-live"].click();await flush();assert.equal(run("state.archiveProgram"),null);
  assert.equal(streams.at(-1),"/api/stream/1");
  key("ArrowUp",38);ids["stop-stream"].click();
+ // Short remote OK on a channel starts exactly one stream, with or without a native click.
+ run("setRemote(true)");ids.channels.children[0].focus();const countBeforeRemote=streamCalls;
+ remoteOk(ids["guide-items"],true);await flush();assert.equal(streamCalls,countBeforeRemote+1);assert.equal(run("state.fullView"),true);
+ key("ArrowUp",38);ids["stop-stream"].click();run("setRemote(false)");
  // Explicit sign out stops playback and returns to login with username step.
  await ids.logout.onclick();assert.equal(ids.app.hidden,true);assert.equal(ids.pairing.hidden,false);
  assert.equal(run("state.selected"),null);
@@ -289,8 +326,10 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  mouse(100,100,1,0);assert.equal(document.activeElement,buttons[1]);
  mouse(160,100,60,0);assert.equal(document.activeElement,buttons[1]);
  mouse(162,100,2,0);assert.equal(document.activeElement,buttons[2]);
- document.handlers.click[0]({isTrusted:true,target:buttons[0],preventDefault(){},stopImmediatePropagation(){}});assert.equal(ids.pin.value,"3");
- key("Enter",13);assert.equal(ids.pin.value,"3");
+ mockNow+=600;document.handlers.click[0]({isTrusted:true,target:buttons[0],preventDefault(){},stopImmediatePropagation(){}});assert.equal(ids.pin.value,"3");
+ key("Enter",13);assert.equal(ids.pin.value,"3"); // key echo suppressed
+ buttons[3].focus();remoteOk(buttons[0],true);assert.equal(ids.pin.value,"34");
+ buttons[10].focus();remoteOk(buttons[0]);assert.equal(ids.pin.value,"3");
  ids.pin.value="12345678901";await ids["pair-form"].handlers.submit[0]({preventDefault(){}});
  assert.equal(savedLogin,"previous-name");assert.equal(ids.pin.type,"password");assert.equal(ids.pin.value,"");
  for(let i=0;i<6;i++){buttons[i].focus();mockNow+=150;key("Enter",13);}

@@ -43,15 +43,15 @@ assert.deepEqual(edge.update({x:300,y:0},w,h,0,-1),{consume:false,edge:'top'});
 assert.equal(edge.update({x:300,y:0},w,h,0,-8).consume,false); // actual relative outward movement still works
 assert.equal(edge.update({x:300,y:5},w,h,0,5).consume,true);
 assert.equal(edge.update({x:301,y:5},w,h,1,0).consume,false); // horizontal still works
-assert.deepEqual(edge.update({x:300,y:41},w,h,0,36),{consume:true,edge:null,recovered:true});
-assert.equal(edge.update({x:300,y:40},w,h,0,-1).consume,false);
+assert.deepEqual(edge.update({x:300,y:80},w,h,0,75),{consume:true,edge:null,recovered:true});
+assert.equal(edge.update({x:300,y:79},w,h,0,-1).consume,false);
 assert.equal(edge.update({x:1199,y:300},w,h,1,0).edge,'right');
 assert.equal(edge.update({x:1198,y:300},w,h,-1,0).consume,true);
-assert.equal(edge.update({x:1140,y:300},w,h,-58,0).recovered,true);
+assert.equal(edge.update({x:1119,y:300},w,h,-79,0).recovered,true);
 edge.reset();assert.equal(edge.update({x:0,y:300},w,h,-1,0).edge,'left');
-assert.equal(edge.update({x:70,y:300},w,h,70,0).consume,true);
+assert.equal(edge.update({x:80,y:300},w,h,80,0).consume,true);
 assert.equal(edge.update({x:300,y:799},w,h,0,1).edge,'bottom');
-assert.equal(edge.update({x:300,y:749},w,h,0,-50).consume,true);
+assert.equal(edge.update({x:300,y:719},w,h,0,-80).consume,true);
 edge.reset();assert.equal(edge.update({x:300,y:12},w,h,0,-10,true).edge,'top'); // browser toolbar exit
 edge.reset();assert.equal(edge.update({x:300,y:100},w,h,0,-10,true).edge,null);
 console.log('20 legacy key and four-edge recovery assertions passed');
@@ -66,3 +66,20 @@ assert.equal(pinMotion.arrow('ArrowRight',150),'ArrowRight');
 assert.equal(pinMotion.arrow('ArrowRight',180,true),null);
 assert.equal(pinMotion.arrow('ArrowRight',240,true),'ArrowRight');
 console.log('8 PIN single-step/controlled-repeat assertions passed');
+
+// VEWD reports cursor motion but emits nothing at the edge. Warn before it
+// stops. Reverse travel across the 80 px band leaves the selection unchanged.
+const early=edgeRecovery();
+assert.equal(early.update({x:1130,y:300},w,h,12,0).edge,'right');
+assert.equal(early.update({x:1199,y:300},w,h,69,0).consume,false);
+assert.equal(early.update({x:1199,y:300},w,h,0,0).edge,'right');
+assert.equal(early.update({x:1170,y:300},w,h,-29,0).consume,true);
+assert.equal(early.update({x:1119,y:300},w,h,-51,0).recovered,true);
+assert.equal(early.update({x:1118,y:300},w,h,-1,0).consume,false);
+// First inward motion after an app reset at the physical boundary.
+early.reset();assert.equal(early.update({x:1194,y:300},w,h,-5,0).consume,true);
+early.reset();assert.equal(early.update({x:1199,y:1},w,h,25,0).edge,'right');
+assert.equal(early.update({x:1199,y:0},w,h,0,-1).edge,'top');
+assert.equal(early.update({x:1199,y:80},w,h,0,80).edge,'right');
+assert.equal(early.update({x:1119,y:80},w,h,-80,0).edge,null);
+console.log('11 early-warning, edge-reset and corner assertions passed');

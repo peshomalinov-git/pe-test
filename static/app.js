@@ -523,8 +523,9 @@ function updateTransport(){
  const canSeek=!!timeline&&timeline.length!==null&&(timeline.p.can_play_archive||state.archiveProgram||available);
  slider.disabled=timeline? !canSeek : !available;
  if(timeline&&timeline.length!==null){
-  if(!sliderDragging){slider.min="0";slider.max=String(Math.max(1,Math.floor(timeline.limit)));slider.value=String(Math.round(Math.min(timeline.position,timeline.limit)));}
-  safeText($("watch-position"),transport.format(sliderDragging?Number(slider.value):timeline.position));
+  const scale=transport.programmeScale(timeline.length,timeline.limit,sliderDragging?Number(slider.value):timeline.position);
+  slider.min="0";slider.max=String(scale.max);slider.value=String(scale.value);
+  safeText($("watch-position"),transport.format(scale.value));
   safeText($("watch-duration"),transport.format(timeline.length));
  }else if(timeline){
   if(!sliderDragging){slider.min="0";slider.max="1";slider.value="0";}
@@ -685,7 +686,7 @@ $("play-pause").onclick=$("watch-pause").onclick=togglePause;
 $("seek-back").onclick=$("watch-back").onclick=()=>seekBy(-20);
 $("seek-forward").onclick=$("watch-forward").onclick=()=>seekBy(20);
 $("watch-slider").addEventListener("input",()=>{sliderDragging=true;updateTransport();showWatchOverlay();});
-$("watch-slider").addEventListener("change",()=>{const t=Number($("watch-slider").value),timeline=programmeTimeline();sliderDragging=false;if(timeline&&timeline.length!==null)queueTimestampSeek(timeline.p.start+t,true);else if(!timeline)seekTo(t);});
+$("watch-slider").addEventListener("change",()=>{const t=Number($("watch-slider").value),timeline=programmeTimeline();sliderDragging=false;if(timeline&&timeline.length!==null)queueTimestampSeek(timeline.p.start+transport.programmeScale(timeline.length,timeline.limit,t).value,true);else if(!timeline)seekTo(t);});
 $("watch-slider").addEventListener("pointercancel",()=>{sliderDragging=false;updateTransport();showWatchOverlay();});
 for(const event of ["loadedmetadata","durationchange","progress","timeupdate","seeked","play","pause","playing"])video.addEventListener(event,()=>{
  if(event==="loadedmetadata"||event==="playing")state.mediaReady=true;
@@ -934,7 +935,7 @@ setInterval(()=>{if(edgeList&&!state.remote&&!state.fullView&&!$("app").hidden)e
 // VEWD may deliver only mouse movement, or both mouse and keyboard events.
 // Relative deltas (including Pointer Lock) do not require moving across a row.
 let lastPointer=null;
-const motion=window.RemotePolicy.motionNavigator(),pairMotion=window.RemotePolicy.motionNavigator({repeatMs:115,keyRepeatMs:90}),edgeRecovery=window.RemotePolicy.edgeRecovery();
+const motion=window.RemotePolicy.motionNavigator({repeatMs:32}),pairMotion=window.RemotePolicy.motionNavigator({repeatMs:115,keyRepeatMs:90}),edgeRecovery=window.RemotePolicy.edgeRecovery();
 const edgeEnabled=new URLSearchParams(location.search||"").get("edge")!=="0";
 let lastRawMove=null,lastEdgeHint=null,diagMotionAt=-Infinity;
 function edgeHint(){
@@ -942,10 +943,10 @@ function edgeHint(){
  if(key===lastEdgeHint)return;lastEdgeHint=key;
  const hints=[$("cursor-edge-hint"),$("pair-cursor-edge-hint")];for(const hint of hints)hint.hidden=true;
  if(edge){const names={top:["горе","↓"],bottom:["долу","↑"],left:["вляво","→"],right:["вдясно","←"]},[place,arrow]=names[edge],hint=hints[pair?1:0];
-  hint.hidden=false;safeText(hint,"Курсор "+place+" · Натисни "+arrow+" за връщане навътре (без смяна на маркировката)");}
+  hint.hidden=false;safeText(hint,"Курсор "+place+" · Върни с "+arrow+" навътре, докато този надпис изчезне. Маркировката се запазва.");}
 }
 function resetEdge(){edgeRecovery.reset();edgeHint();}
-function resetMotion(clearPointer=false){motion.reset();pairMotion.reset();resetEdge();lastRawMove=null;if(clearPointer)lastPointer=null;}
+function resetMotion(clearPointer=false){motion.reset();pairMotion.reset();lastRawMove=null;if(clearPointer){lastPointer=null;resetEdge();}else edgeHint();}
 function viewport(){return [Number(window.innerWidth||document.documentElement.clientWidth)||0,Number(window.innerHeight||document.documentElement.clientHeight)||0];}
 function updateMotionDiagnostics(force=false){
  if($("dialog").hidden)return;const now=performance.now();if(!force&&now-diagMotionAt<100)return;diagMotionAt=now;
@@ -966,7 +967,7 @@ function setRemote(enabled){
 $("remote-mode").onclick=()=>setRemote(!state.remote);
 function ensureRemoteFocus(){
  if(pairRemoteActive()){if(!pairBusy&&!validFocus(document.activeElement))focusPair(pairKeys()[lastPairDigit]||pairKeys()[0]);return;}
- if(state.remote&&!state.fullView&&!$("app").hidden&&!validFocus(document.activeElement)){
+ if(state.remote&&(!state.fullView||!$("program-dialog").hidden)&&!$("app").hidden&&!validFocus(document.activeElement)){
   const first=(!$("program-dialog").hidden?$("program-favorite"):!$("dialog").hidden?$("close-diagnostics"):$("channels").querySelector(".browsed")||$("channels").querySelector("button"))||$("remote-mode");
   first.focus({preventScroll:true});
  }
@@ -978,7 +979,7 @@ function rememberPointer(event){
 document.addEventListener("mousemove",event=>{
  state.mouseMoves++;
  const previous=lastPointer;rememberPointer(event);
- if(!remoteControlsActive()||channelPress||(pairRemoteActive()&&pairBusy))return;
+ if(!remoteControlsActive()||channelPress||remoteMousePress||(pairRemoteActive()&&pairBusy))return;
  const inputMotion=pairRemoteActive()?pairMotion:motion;
  const relativeX=Number(event.movementX)||0,relativeY=Number(event.movementY)||0;
  const dx=relativeX||relativeY||pointerLocked()?relativeX:previous&&lastPointer?lastPointer.x-previous.x:0;
@@ -987,7 +988,7 @@ document.addEventListener("mousemove",event=>{
  if(dx||dy)lastRawMove={dx,dy};
  if(edgeEnabled&&!pointerLocked()){
   const [width,height]=viewport(),result=edgeRecovery.update(lastPointer,width,height,dx,dy);edgeHint();
-  if(result.consume){inputMotion.clearPointer();updateMotionDiagnostics(true);return;}
+  if(result.consume){inputMotion.clearPointer();pointerSeekHold.reset();lastFullPointer=-Infinity;lastFullPointerDirection=null;updateMotionDiagnostics(true);return;}
  }
  const direction=inputMotion.pointer(dx,dy,now);if(!direction){updateMotionDiagnostics();return;}
  state.lastDirection=direction;state.lastInput="Курсор";confirmPointerNavigation();
@@ -999,8 +1000,9 @@ document.addEventListener("mousemove",event=>{
 // VEWD's address bar may intercept the pointer before it reaches the physical screen edge.
 // Observe leaving the page as well, but only near a viewport boundary.
 document.addEventListener("mouseout",event=>{
+ if(!event.relatedTarget&&remoteMousePress){cancelRemotePointer();cancelChannelPress();}
  const inputMotion=pairRemoteActive()?pairMotion:motion;
- if(event.relatedTarget||!edgeEnabled||!remoteControlsActive()||state.fullView||pointerLocked()||!lastRawMove||!inputMotion.pointerAllowed(performance.now()))return;
+ if(event.relatedTarget||!edgeEnabled||!remoteControlsActive()||pointerLocked()||!lastRawMove||!inputMotion.pointerAllowed(performance.now()))return;
  const [width,height]=viewport(),p={x:Number(event.clientX),y:Number(event.clientY)};
  if(!Number.isFinite(p.x)||!Number.isFinite(p.y))return;
  edgeRecovery.update(p,width,height,lastRawMove.dx,lastRawMove.dy,true);edgeHint();updateMotionDiagnostics(true);
@@ -1008,6 +1010,23 @@ document.addEventListener("mouseout",event=>{
 // A short OK opens live TV; a held OK toggles the local favourite exactly once.
 const HOLD_MS=650;
 let channelPress=null,suppressPointerClick=false;
+// VEWD may deliver mousedown + mouseup without a resulting click. The
+// physical OK is a balanced pointer press, not a click on the hovered item.
+let remoteMousePress=null,remoteClickUntil=-Infinity,lastRemoteMouseOK=-Infinity,lastRemoteKeyOK=-Infinity;
+const OK_ECHO_MS=100,CLICK_ECHO_MS=500;
+function remoteSurface(){return pairRemoteActive()?$("pairing"):!$("program-dialog").hidden?$("program-dialog"):!$("dialog").hidden?$("dialog"):state.fullView?videoWrap:$("tv-menu");}
+function prepareRemoteOK(){
+ const surface=remoteSurface();if(surface!==videoWrap)ensureRemoteFocus();
+ return {surface,button:surface!==videoWrap&&validFocus(document.activeElement)?document.activeElement:null};
+}
+function runRemoteOK(action){
+ if(!remoteControlsActive()||action.surface!==remoteSurface()||(pairRemoteActive()&&pairBusy))return false;
+ if(action.surface===videoWrap){togglePause();return true;}
+ if(!validFocus(action.button)||action.button.tagName!=="BUTTON")return false;
+ action.button.click();queueMicrotask(ensureRemoteFocus);return true;
+}
+function cancelRemotePointer(){remoteMousePress=null;remoteClickUntil=-Infinity;}
+
 function channelButton(node){
  while(node&&node!==$("channels")){if(node.dataset?.cid&&node.tagName==="BUTTON")return node;node=node.parentElement;}
  return null;
@@ -1050,42 +1069,51 @@ function finishOKPress(){
 }
 document.addEventListener("mousedown",event=>{
  rememberPointer(event);
- if(event.button!==0||state.fullView)return;
- suppressPointerClick=false;
- if(pairRemoteActive()){event.preventDefault();ensureRemoteFocus();if(document.activeElement===$("pair-submit"))$("pair-submit").classList.add("pressed");return;}
- if(state.remote){event.preventDefault();ensureRemoteFocus();}
- const target=state.remote?channelButton(document.activeElement):channelButton(event.target);
- if(target)beginChannelPress(target,"pointer");
-},true);
-document.addEventListener("mouseup",event=>{
- if(event.button!==0)return;
- $("pair-submit").classList.remove("pressed");
- const press=endChannelPress("pointer");
- if(press?.held){suppressPointerClick=true;event.preventDefault();}
-},true);
-document.addEventListener("pointercancel",()=>{cancelChannelPress();suppressPointerClick=false;$("pair-submit").classList.remove("pressed");},true);
-window.addEventListener?.("blur",()=>{seekHold.reset();pointerSeekHold.reset();cancelChannelPress();suppressPointerClick=false;$("pair-submit").classList.remove("pressed");});
-document.addEventListener("click",event=>{
- if(suppressPointerClick&&event.isTrusted){suppressPointerClick=false;event.preventDefault();event.stopImmediatePropagation();queueMicrotask(ensureRemoteFocus);return;}
- if(!remoteControlsActive()||!event.isTrusted)return;
- if(pairRemoteActive()){
-  const now=performance.now();
-  if(pairBusy||now-lastPairKeyOK<100){event.preventDefault();event.stopImmediatePropagation();return;}
-  lastPairPointerOK=now;
- }
- if(state.fullView){
-  if(performance.now()-lastFullOK<150){event.preventDefault();event.stopImmediatePropagation();return;}
-  if(!$("program-dialog").hidden&&state.remote){
-   const active=document.activeElement;if(active?.tagName==="BUTTON"&&!active.contains(event.target)){event.preventDefault();event.stopImmediatePropagation();active.click();}return;
-  }
-  if(state.remote||pointerLocked()){event.preventDefault();event.stopImmediatePropagation();togglePause();return;}
+ if(event.button!==0||event.isTrusted===false)return;
+ suppressPointerClick=false;remoteClickUntil=-Infinity;
+ if(remoteControlsActive()){
+  // Freeze the logical target at press time, even if the OS pointer is on
+  // another button, a blank area, or the edge of the viewport.
+  if(remoteMousePress)return;
+  const now=performance.now(),action=prepareRemoteOK();
+  const skip=channelPress?.kind==="key"||now-lastRemoteKeyOK<OK_ECHO_MS;
+  remoteMousePress={...action,skip};event.preventDefault();
+  if(skip)return;
+  if(pairRemoteActive()){if(action.button===$("pair-submit"))action.button.classList.add("pressed");return;}
+  if(!state.fullView){const target=channelButton(action.button);if(target)beginChannelPress(target,"pointer");}
   return;
  }
- // A pointer click from OK activates the currently marked button, not the physical pointer location.
- ensureRemoteFocus();const active=document.activeElement;
- if(active?.tagName!=="BUTTON")return;
- if(active.contains(event.target)){queueMicrotask(ensureRemoteFocus);return;}
- event.preventDefault();event.stopImmediatePropagation();active.click();queueMicrotask(ensureRemoteFocus);
+ // Ordinary desktop pointer clicks (including favourites on long hold).
+ if(!state.fullView){const target=channelButton(event.target);if(target)beginChannelPress(target,"pointer");}
+},true);
+document.addEventListener("mouseup",event=>{
+ if(event.button!==0||event.isTrusted===false)return;
+ $("pair-submit").classList.remove("pressed");
+ const action=remoteMousePress;remoteMousePress=null;
+ const press=endChannelPress("pointer");
+ if(action){
+  const now=performance.now();remoteClickUntil=now+CLICK_ECHO_MS;
+  event.preventDefault();
+  // Suppress a possible native click, even if the action opens/closes a
+  // screen or switches remote mode off. Scripted button.click stays valid.
+  if(!action.skip){lastRemoteMouseOK=now;if(pairRemoteActive())lastPairPointerOK=now;
+   if(!press?.held)runRemoteOK(action);
+  }
+  return;
+ }
+ if(press?.held){suppressPointerClick=true;event.preventDefault();}
+},true);
+document.addEventListener("pointercancel",()=>{cancelChannelPress();cancelRemotePointer();suppressPointerClick=false;$("pair-submit").classList.remove("pressed");},true);
+window.addEventListener?.("blur",()=>{seekHold.reset();pointerSeekHold.reset();cancelChannelPress();cancelRemotePointer();suppressPointerClick=false;$("pair-submit").classList.remove("pressed");});
+document.addEventListener("click",event=>{
+ if(!event.isTrusted)return;
+ if(suppressPointerClick||performance.now()<=remoteClickUntil){suppressPointerClick=false;event.preventDefault();event.stopImmediatePropagation();queueMicrotask(ensureRemoteFocus);return;}
+ if(!remoteControlsActive())return;
+ // A click-only TV browser still works. Mouseup already handled paired OKs.
+ const now=performance.now();event.preventDefault();event.stopImmediatePropagation();
+ if(now-lastRemoteKeyOK<OK_ECHO_MS||pairRemoteActive()&&pairBusy)return;
+ lastRemoteMouseOK=now;if(pairRemoteActive())lastPairPointerOK=now;
+ runRemoteOK(prepareRemoteOK());
 },true);
 function fullDirection(k,repeat=false,fromPointer=false){
  if(!$("program-dialog").hidden){moveProgramFocus(k);return;}
@@ -1105,6 +1133,12 @@ document.addEventListener("keyup",event=>{
 document.addEventListener("keydown",event=>{
  state.lastKey=(event.key||event.keyIdentifier||"—")+" ("+(event.keyCode||event.which||0)+")";
  let k=window.RemotePolicy.directionKey(event)||String(event.key||"");updateMotionDiagnostics(true);
+ const remoteOK=k==="Enter"||k==="OK"||k===" "||event.keyCode===13;
+ if(remoteOK&&remoteControlsActive()){
+  const now=performance.now();
+  if(remoteMousePress&&!remoteMousePress.skip||now-lastRemoteMouseOK<OK_ECHO_MS){event.preventDefault();event.stopPropagation();return;}
+  lastRemoteKeyOK=now;
+ }
  if(!state.fullView&&k===fullExitKey&&event.repeat){event.preventDefault();return;}if(!event.repeat)fullExitKey=null;
  if(state.fullView){
   const ok=k==="Enter"||k==="OK"||k===" "||event.keyCode===13;
@@ -1116,7 +1150,7 @@ document.addEventListener("keydown",event=>{
   if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(k)){
    event.preventDefault();event.stopPropagation();lastFullKey=performance.now();
    // An engine may emit mouse motion as well as a real arrow; the latter wins.
-   const direction=motion.arrow(k,lastFullKey,event.repeat);if(direction)fullDirection(k,!!event.repeat);return;
+   resetEdge();const direction=motion.arrow(k,lastFullKey,event.repeat);if(direction)fullDirection(k,!!event.repeat);return;
   }
  }
  const active=document.activeElement,field=["INPUT","SELECT","TEXTAREA"].includes(active?.tagName);
@@ -1139,6 +1173,9 @@ document.addEventListener("keydown",event=>{
   event.preventDefault();resetEdge();const direction=(pairRemoteActive()?pairMotion:motion).arrow(k,performance.now(),event.repeat);
   state.lastInput="Стрелки";state.lastDirection=k;confirmPointerNavigation();if(direction)moveFocus(direction);updateMotionDiagnostics(true);return;
  }
+ if(ok&&!field&&remoteControlsActive()&&active?.tagName==="BUTTON"){
+  event.preventDefault();event.stopPropagation();if(!event.repeat)runRemoteOK(prepareRemoteOK());return;
+ }
  if(!field&&k.toLowerCase()==="f"&&active?.dataset?.cid){event.preventDefault();toggleFavorite(state.channels.find(c=>c.id===active.dataset.cid));return;}
  if(!field&&(k==="OK"||(!k&&event.keyCode===13))&&active?.tagName==="BUTTON"){event.preventDefault();if(!event.repeat)active.click();return;}
  if(!field&&(k==="Enter"||k===" ")&&event.repeat){event.preventDefault();return;}
@@ -1146,7 +1183,7 @@ document.addEventListener("keydown",event=>{
 });
 $("diagnostics").onclick=()=>{
  const d=$("diagnostic-details");d.replaceChildren();
- const data=[["Версия","2.5 HTML5"],["User-Agent",navigator.userAgent],["Прозорец / екран",(window.innerWidth||"?")+"×"+(window.innerHeight||"?")+" / "+(window.screen?.width||"?")+"×"+(window.screen?.height||"?")],["Native HLS",video.canPlayType("application/vnd.apple.mpegurl")||"не"],["MSE",typeof MediaSource!=="undefined"?"да":"не"],["HLS.js",window.Hls?"зареден":"при нужда"],["Плеър",state.mode],["Етап",state.playbackStage],["Режим дистанционно",state.remote?"включен":"изключен"],["Автоматичен избор",startupMode.source],["Вход за навигация",state.lastInput||"—"],["Последна посока",state.lastDirection],["Последен бутон",state.lastKey],["Мишка",String(state.mouseMoves)+" движения"],["Последна грешка",state.playbackError]];
+ const data=[["Версия","2.7 HTML5"],["User-Agent",navigator.userAgent],["Прозорец / екран",(window.innerWidth||"?")+"×"+(window.innerHeight||"?")+" / "+(window.screen?.width||"?")+"×"+(window.screen?.height||"?")],["Native HLS",video.canPlayType("application/vnd.apple.mpegurl")||"не"],["MSE",typeof MediaSource!=="undefined"?"да":"не"],["HLS.js",window.Hls?"зареден":"при нужда"],["Плеър",state.mode],["Етап",state.playbackStage],["Режим дистанционно",state.remote?"включен":"изключен"],["Автоматичен избор",startupMode.source],["Вход за навигация",state.lastInput||"—"],["Последна посока",state.lastDirection],["Последен бутон",state.lastKey],["Мишка",String(state.mouseMoves)+" движения"],["Последна грешка",state.playbackError]];
  data.push(...provider.diagnostics().map(([path,value])=>["API · "+path,value]));
  const liveIds={"Вход за навигация":"diag-input","Последна посока":"diag-direction","Последен бутон":"diag-key","Мишка":"diag-mouse"};
  for(const [k,v] of data){const dd=el("dd","",v);if(liveIds[k])dd.id=liveIds[k];d.append(el("dt","",k),dd);}
