@@ -57,7 +57,8 @@ const sandbox={document,URLSearchParams,window:{RemotePolicy:policy,SeekPolicy:s
   const ts=Math.floor(new Date(date+"T09:00:00").getTime()/1000);
   data={programs:date===today?fixture.map(p=>url.startsWith("/api/guide/2?")&&p.title==="Live programme"?{...p,can_play_archive:false}:p):[{start:ts,end:ts+1800,title:"Programme "+date,can_play_archive:ts<now}]};
  }
- else if(url.startsWith("/api/stream/")){streamCalls++;streams.push(url);if(rejectSeek)throw new Error("Mock refused seek");data={format:"mp4",url:"/static/demo/test.mp4"};}
+ else if(url.startsWith("/api/stream/")){streamCalls++;streams.push(url);if(rejectSeek)throw new Error("Mock refused seek");const ts=Number(url.split("?ts=")[1]),programme=fixture.find(p=>p.start<=ts&&ts<p.end);
+  data={format:"mp4",url:"/static/demo/test.mp4",...(programme?{programme}: {})};}
  else throw Error("Unexpected "+url);
  return {ok:true,json:async()=>data};
 }};
@@ -156,8 +157,10 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const liveRow=ids["guide-items"].querySelector(".current");assert(liveRow);liveRow.click();await flush();assert.equal(run("state.fullView"),true);key("ArrowDown",40);await flush();
  assert.equal(ids["program-dialog"].hidden,false);assert.equal(ids["play-archive"].hidden,true);
  assert.equal(run("state.detailChannel.id"),"2");assert.equal(ids["program-favorite"]["aria-pressed"],"true");
- ids["program-favorite"].click();assert.equal(run('favorites.has("2")'),false);assert.equal(ids["program-dialog"].hidden,true);
- key("ArrowDown",40);await flush();ids["program-favorite"].click();assert.equal(run('favorites.has("2")'),true);assert.equal(ids["program-dialog"].hidden,true);
+ ids["program-favorite"].click();assert.equal(run('favorites.has("2")'),false);assert.equal(ids["program-dialog"].hidden,false);
+ key("ArrowDown",40);assert.equal(ids["program-dialog"].hidden,false);assert.equal(document.activeElement,ids["close-program"]);key("ArrowUp",38);
+ ids["program-favorite"].click();assert.equal(run('favorites.has("2")'),true);assert.equal(ids["program-dialog"].hidden,false);
+ ids["close-program"].click();assert.equal(ids["program-dialog"].hidden,true);
  assert.equal(streamCalls,beforeInfo);key("ArrowUp",38);
  // Desktop right-click remains available and does not change the playing channel.
  const first=ids.channels.children[0];first.oncontextmenu({preventDefault(){}});
@@ -207,9 +210,22 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  key("Enter",13);assert.equal(run("state.userPaused"),true);assert.equal(ids["watch-stop"].hidden,false);
  key("Enter",13);assert.equal(run("state.userPaused"),false);
  key("ArrowDown",40);await flush();assert.equal(ids["program-dialog"].hidden,false);
- key("ArrowDown",40);assert.equal(ids["program-dialog"].hidden,true);
+ key("ArrowDown",40);assert.equal(ids["program-dialog"].hidden,false);ids["close-program"].click();assert.equal(ids["program-dialog"].hidden,true);
  key("Enter",13);key("BrowserBack",461);assert.equal(run("state.selected"),null);assert.equal(ids["tv-menu"].hidden,false);assert.equal(connected,true);
  ids.channels.children[1].click();await flush();key("ArrowUp",38);ids["stop-stream"].click();assert.equal(run("state.selected"),null);
+ // No local seekable ranges and a start-only row must not hide a confirmed server-side archive timeline.
+ await run('choose(state.channels[0],{...state.programs.find(p=>p.start=== '+past+'),start:'+past+',end:'+past+',title:"Start only",can_play_archive:true},true,{force:true})');
+ assert.equal(run("state.archiveProgram.end"),past+1800);
+ assert.equal(ids["watch-duration"].textContent,"30:00");assert.equal(ids["watch-slider"].disabled,false);
+ run("state.archiveProgram={...state.archiveProgram,end:state.archiveProgram.start};updateTransport()");
+ assert.match(ids["watch-seek-note"].textContent,/липсва краен час/);assert.equal(ids["watch-forward"].disabled,false);
+ await run("queueTimestampSeek(state.archiveTs+20,true)");assert.equal(run("state.archiveProgram.end"),past+1800);
+ // Info from archive leaves favourites open; Down moves focus; the live button explicitly starts live.
+ key("ArrowDown",40);await flush();assert.equal(ids["program-dialog"].hidden,false);assert.equal(ids["program-live"].hidden,false);
+ key("ArrowDown",40);assert.equal(ids["program-dialog"].hidden,false);
+ ids["program-favorite"].click();assert.equal(ids["program-dialog"].hidden,false);
+ ids["program-live"].click();await flush();assert.equal(ids["program-dialog"].hidden,true);assert.equal(run("state.archiveProgram"),null);assert.equal(streams.at(-1),"/api/stream/1");
+ key("ArrowUp",38);
  // Programme duration is independent of the rolling 30-second media window.
  ids.channels.children[0].focus();await pause(200);pastRow().click();await flush();
  ids.video.seekable={length:1,start:()=>100,end:()=>130};ids.video.currentTime=105;

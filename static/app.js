@@ -319,7 +319,7 @@ async function choose(c,program=null,keepGuide=false,options={}){
  status("Зареждане на "+(program?program.title:c.name)+"…");
  if(!options.automatic||state.fullView)openFullView();
  if(state.fullView)showWatchOverlay();
- try{const stream=options.stream||await api(streamRoute(c,state.archiveTs));if(seq!==state.request)return;state.playbackStage="Стрийм адресът е получен";await playStream(stream,seq);}
+ try{const stream=options.stream||await api(streamRoute(c,state.archiveTs));if(seq!==state.request)return;if(program&&stream.programme?.start===program.start){state.archiveProgram=stream.programme;updateNow();markPlayingProgram();}state.playbackStage="Стрийм адресът е получен";await playStream(stream,seq);}
  catch(err){if(seq===state.request)noteVideoError(err.message);}
 }
 function formatTime(n){try{return new Date(n*1000).toLocaleTimeString("bg-BG",{hour:"2-digit",minute:"2-digit"})}catch{return "—"}}
@@ -351,7 +351,7 @@ function openProgram(p,button,c=state.browseChannel,fromWatch=false){
  safeText($("program-detail-time"),p?formatTime(p.start)+(p.end>p.start?" – "+formatTime(p.end):"")+" · "+c.name:"");$("program-detail-time").hidden=!p;
  safeText($("program-detail-description"),p?(p.description||"Няма допълнителна информация за това предаване."):"Програмата на канала не е налична.");
  safeText($("program-availability"),p?(p.can_play_archive?"Наличен архив":p.start>now?"Предстоящо предаване":"Архивът не е потвърден от доставчика."):"");$("program-availability").hidden=!p;
- $("play-archive").hidden=!p?.can_play_archive;$("program-live").hidden=!!p&&!current;$("program-dialog").hidden=false;updateFavoriteDialog();
+ $("play-archive").hidden=!p?.can_play_archive;$("program-live").hidden=!fromWatch&&!!p&&!current;$("program-dialog").hidden=false;updateFavoriteDialog();
  focusElement(current?$("program-live"):p?.can_play_archive?$("play-archive"):$("program-favorite"));
 }
 function markPlayingProgram(){
@@ -360,7 +360,7 @@ function markPlayingProgram(){
   row.classList.toggle("playing-program",playing);
  }
 }
-$("program-favorite").onclick=()=>{if(state.detailChannel){toggleFavorite(state.detailChannel);if(state.detailFromWatch)$("close-program").click();else focusElement($("program-favorite"));}};
+$("program-favorite").onclick=()=>{if(state.detailChannel){toggleFavorite(state.detailChannel);focusElement($("program-favorite"));}};
 $("close-program").onclick=()=>{
  $("program-dialog").hidden=true;infoRequest++;
  if(state.detailFromWatch){state.detailFromWatch=false;if(state.fullView){videoWrap.focus({preventScroll:true});showWatchOverlay();}return;}
@@ -413,6 +413,10 @@ function renderGuide(initial=false){
  // Even a channel without usable EPG must have a remote-accessible favourites action.
  if(!state.programs.some(p=>p.start>now||p.end>now||!p.can_play_archive)){
   const info=el("button","program-row channel-info-row","Информация за канала");info.type="button";info.dataset.ts="info";info.onclick=()=>openProgram(null,info);list.append(info);
+ }
+ if(state.archiveProgram&&state.browseChannel?.id===state.selected?.id){
+  const updated=state.programs.find(p=>p.start===state.archiveProgram.start&&p.end>p.start);
+  if(updated&&state.archiveProgram.end<=state.archiveProgram.start){state.archiveProgram=updated;updateNow();}
  }
  markPlayingProgram();updateTransport();
  safeText($("guide-date"),guideDays.size>1?"Непрекъсната програма":dayLabel(localDateKey(dateForOffset(0))));
@@ -477,7 +481,7 @@ $("guide-items").addEventListener("scroll",()=>{
  if(remaining<65)extendGuide(1);
 });
 $("play-archive").onclick=()=>{const p=state.detailProgram,c=state.detailChannel;$("close-program").click();if(c&&p?.can_play_archive)choose(c,p,true,{force:true});};
-$("program-live").onclick=()=>{const c=state.detailChannel;$("close-program").click();if(c)choose(c,null,true);};
+$("program-live").onclick=()=>{const c=state.detailChannel;$("close-program").click();if(c)choose(c,null,true,{force:true});};
 // The media element is the source of truth for available positions. Never synthesize signed URLs.
 function currentPlayingProgram(){
  if(state.archiveProgram)return state.archiveProgram;
@@ -501,8 +505,11 @@ function playbackTimestamp(){
 }
 function programmeTimeline(){
  const p=currentPlayingProgram(),now=nowSeconds();
- if(!p||!Number.isFinite(p.start)||!Number.isFinite(p.end)||p.end<=p.start)return null;
- return {p,length:p.end-p.start,limit:Math.max(0,Math.min(p.end,now)-p.start),position:Math.max(0,Math.min(p.end-p.start,playbackTimestamp()-p.start))};
+ if(!p||!Number.isFinite(p.start))return null;
+ const known=Number.isFinite(p.end)&&p.end>p.start;
+ if(!known&&!state.archiveProgram)return null;
+ const position=Math.max(0,playbackTimestamp()-p.start),length=known?p.end-p.start:null;
+ return {p,length,limit:known?Math.max(0,Math.min(p.end,now)-p.start):null,position:known?Math.min(length,position):position};
 }
 function updateTransport(){
  const selected=!!state.selected,rs=selected?transport.ranges(video):[],lo=rs[0]?.start,hi=rs[rs.length-1]?.end,available=rs.length>0&&hi-lo>.25;
@@ -513,19 +520,23 @@ function updateTransport(){
  $("watch-pause").disabled=!selected;$("play-pause").disabled=!selected;
  for(const id of ["watch-back","watch-forward","seek-back","seek-forward"])$(id).disabled=!selected;
  $("watch-live").disabled=!selected;$("return-live").disabled=!selected;
- const canSeek=!!timeline&&(timeline.p.can_play_archive||available);
- slider.disabled=!(canSeek||available);
- if(timeline){
+ const canSeek=!!timeline&&timeline.length!==null&&(timeline.p.can_play_archive||state.archiveProgram||available);
+ slider.disabled=timeline? !canSeek : !available;
+ if(timeline&&timeline.length!==null){
   if(!sliderDragging){slider.min="0";slider.max=String(Math.max(1,Math.floor(timeline.limit)));slider.value=String(Math.round(Math.min(timeline.position,timeline.limit)));}
   safeText($("watch-position"),transport.format(sliderDragging?Number(slider.value):timeline.position));
   safeText($("watch-duration"),transport.format(timeline.length));
+ }else if(timeline){
+  if(!sliderDragging){slider.min="0";slider.max="1";slider.value="0";}
+  safeText($("watch-position"),transport.format(timeline.position));
+  safeText($("watch-duration"),"—");
  }else{
   if(!sliderDragging){slider.min=available?String(lo):"0";slider.max=available?String(hi):"1";slider.value=available?String(Math.max(lo,Math.min(hi,current))):"0";}
   const position=sliderDragging?Number(slider.value):current;
   safeText($("watch-position"),available?(hi-position<=2?"На живо":"−"+transport.format(hi-position)):"—");
   safeText($("watch-duration"),available?transport.format(hi-lo):"—");
  }
- const message=Date.now()<seekMessageUntil?seekMessage:state.seekPlan?"Превъртане до "+formatTime(state.seekPlan.ts)+"…":timeline?(timeline.p.can_play_archive?"Програма · превъртане в достъпния архив":"Програма · превъртане само в наличния HLS прозорец"):available?"HLS прозорец · няма данни за предаването":"Превъртането не е налично за този поток";
+ const message=Date.now()<seekMessageUntil?seekMessage:state.seekPlan?"Превъртане до "+formatTime(state.seekPlan.ts)+"…":timeline?(timeline.length===null?"Архив · липсва краен час в програмата. Стрелките проверяват позицията.":timeline.p.can_play_archive||state.archiveProgram?"Програма · превъртане в достъпния архив":"Програма · превъртане само в наличния HLS прозорец"):available?"HLS прозорец · няма данни за предаването":"Превъртането не е налично за този поток";
  safeText($("watch-seek-note"),message);
  safeText($("watch-program"),timeline?.p.title||currentPlayingProgram()?.title||"");
 }
@@ -643,10 +654,11 @@ async function flushTimestampSeek(){
   if(!state.archiveProgram&&ts>=nowSeconds()-Math.max(1,state.archiveDelay)){
    if(valid()){state.seekPlan=null;if(rs.length){if(state.userPaused)state.pausedAt=ts;seekTo(mediaTarget);if(!state.userPaused&&video.paused)safePlay();}else seekNote("Вече гледаш на живо.");}return;
   }
-  const p=await programForTimestamp(c,ts,plan);if(!valid())return;
-  if(!p?.can_play_archive){state.seekPlan=null;seekNote("Тази позиция не е налична в архива.");return;}
-  // Obtain the authorized URL before stopping the current stream. A denied seek leaves playback intact.
+  // The provider independently validates the target against its authorized channel schedule.
+  // A fresh returned programme may have an end even when the displayed EPG row was incomplete.
   const stream=await api(streamRoute(c,ts));if(!valid())return;
+  const p=stream.programme||await programForTimestamp(c,ts,plan);if(!valid())return;
+  if(!p?.can_play_archive){state.seekPlan=null;if(!state.userPaused&&video.paused)safePlay();seekNote("Тази позиция не е потвърдена в архива.");return;}
   await choose(c,p,true,{automatic:true,force:true,ts,paused:state.userPaused,stream});
  }catch(err){
   if(valid()){state.seekPlan=null;if(!state.userPaused&&video.paused)safePlay();seekNote("Превъртането е отказано: "+(err.message||"грешка"));}
@@ -673,7 +685,7 @@ $("play-pause").onclick=$("watch-pause").onclick=togglePause;
 $("seek-back").onclick=$("watch-back").onclick=()=>seekBy(-20);
 $("seek-forward").onclick=$("watch-forward").onclick=()=>seekBy(20);
 $("watch-slider").addEventListener("input",()=>{sliderDragging=true;updateTransport();showWatchOverlay();});
-$("watch-slider").addEventListener("change",()=>{const t=Number($("watch-slider").value),timeline=programmeTimeline();sliderDragging=false;if(timeline)queueTimestampSeek(timeline.p.start+t,true);else seekTo(t);});
+$("watch-slider").addEventListener("change",()=>{const t=Number($("watch-slider").value),timeline=programmeTimeline();sliderDragging=false;if(timeline&&timeline.length!==null)queueTimestampSeek(timeline.p.start+t,true);else if(!timeline)seekTo(t);});
 $("watch-slider").addEventListener("pointercancel",()=>{sliderDragging=false;updateTransport();showWatchOverlay();});
 for(const event of ["loadedmetadata","durationchange","progress","timeupdate","seeked","play","pause","playing"])video.addEventListener(event,()=>{
  if(event==="loadedmetadata"||event==="playing")state.mediaReady=true;
@@ -694,8 +706,7 @@ async function ensureLiveGuide(){
 }
 setInterval(()=>{if(state.selected){updateArchivePosition();updateTransport();ensureLiveGuide();}},1000);
 async function togglePlayingInfo(){
- if(!$("program-dialog").hidden){$("close-program").click();return;}
- if(infoLoading){infoLoading=false;infoRequest++;return;}
+ if(!$("program-dialog").hidden||infoLoading)return;
  if(!state.selected)return;
  const c=state.selected,seq=state.request,ticket=++infoRequest;let p=currentPlayingProgram();
  if(!p){
@@ -854,8 +865,15 @@ function isVisibleRow(button){
  const r=button.getBoundingClientRect(),p=list.getBoundingClientRect();
  return r.bottom>p.top&&r.top<p.bottom&&r.right>p.left&&r.left<p.right;
 }
+function moveProgramFocus(direction){
+ const buttons=["play-archive","program-live","program-favorite","close-program"].map($).filter(b=>!b.hidden&&!b.disabled);
+ if(!buttons.length)return;
+ const i=buttons.indexOf(document.activeElement),step=direction==="ArrowLeft"||direction==="ArrowUp"?-1:1;
+ focusElement(buttons[i<0?0:(i+step+buttons.length)%buttons.length]);
+}
 function moveFocus(direction){
- if(state.fullView&&$("program-dialog").hidden)return;
+ if(!$("program-dialog").hidden){moveProgramFocus(direction);return;}
+ if(state.fullView)return;
  if(pairRemoteActive()){movePairFocus(direction);return;}
  const active=document.activeElement;
  if(!validFocus(active)){focusElement(visibleFocusables()[0]);return;}
@@ -1070,12 +1088,7 @@ document.addEventListener("click",event=>{
  event.preventDefault();event.stopImmediatePropagation();active.click();queueMicrotask(ensureRemoteFocus);
 },true);
 function fullDirection(k,repeat=false,fromPointer=false){
- if(!$("program-dialog").hidden){
-  if(k==="ArrowDown"){if(!repeat)$("close-program").click();}
-  else if(k==="ArrowUp"){if(!repeat)closeFullView();}
-  else if(k==="ArrowLeft"||k==="ArrowRight")moveFocus(k);
-  return;
- }
+ if(!$("program-dialog").hidden){moveProgramFocus(k);return;}
  if(k==="ArrowUp"){if(!repeat){if(!fromPointer)fullExitKey=k;closeFullView();}return;}
  if(k==="ArrowDown"){if(!repeat)togglePlayingInfo();return;}
  if(k==="ArrowLeft"||k==="ArrowRight"){
@@ -1133,7 +1146,7 @@ document.addEventListener("keydown",event=>{
 });
 $("diagnostics").onclick=()=>{
  const d=$("diagnostic-details");d.replaceChildren();
- const data=[["Версия","2.4 HTML5"],["User-Agent",navigator.userAgent],["Прозорец / екран",(window.innerWidth||"?")+"×"+(window.innerHeight||"?")+" / "+(window.screen?.width||"?")+"×"+(window.screen?.height||"?")],["Native HLS",video.canPlayType("application/vnd.apple.mpegurl")||"не"],["MSE",typeof MediaSource!=="undefined"?"да":"не"],["HLS.js",window.Hls?"зареден":"при нужда"],["Плеър",state.mode],["Етап",state.playbackStage],["Режим дистанционно",state.remote?"включен":"изключен"],["Автоматичен избор",startupMode.source],["Вход за навигация",state.lastInput||"—"],["Последна посока",state.lastDirection],["Последен бутон",state.lastKey],["Мишка",String(state.mouseMoves)+" движения"],["Последна грешка",state.playbackError]];
+ const data=[["Версия","2.5 HTML5"],["User-Agent",navigator.userAgent],["Прозорец / екран",(window.innerWidth||"?")+"×"+(window.innerHeight||"?")+" / "+(window.screen?.width||"?")+"×"+(window.screen?.height||"?")],["Native HLS",video.canPlayType("application/vnd.apple.mpegurl")||"не"],["MSE",typeof MediaSource!=="undefined"?"да":"не"],["HLS.js",window.Hls?"зареден":"при нужда"],["Плеър",state.mode],["Етап",state.playbackStage],["Режим дистанционно",state.remote?"включен":"изключен"],["Автоматичен избор",startupMode.source],["Вход за навигация",state.lastInput||"—"],["Последна посока",state.lastDirection],["Последен бутон",state.lastKey],["Мишка",String(state.mouseMoves)+" движения"],["Последна грешка",state.playbackError]];
  data.push(...provider.diagnostics().map(([path,value])=>["API · "+path,value]));
  const liveIds={"Вход за навигация":"diag-input","Последна посока":"diag-direction","Последен бутон":"diag-key","Мишка":"diag-mouse"};
  for(const [k,v] of data){const dd=el("dd","",v);if(liveIds[k])dd.id=liveIds[k];d.append(el("dt","",k),dd);}

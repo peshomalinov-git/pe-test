@@ -67,13 +67,32 @@ function buildCategories(raw,channels){
  return [...groups.values()].map(g=>({id:g.id,name:g.name,icon:g.icons[0]||"",icons:g.icons,channel_ids:channels.filter(c=>g.ids.has(c.id)).map(c=>c.id)}));
 }
 function stamp(v){if(v==null||v==="")return null;let n=Number(v);if(!Number.isFinite(n))n=Date.parse(String(v))/1000;if(n>1e12)n/=1000;return Number.isFinite(n)&&n>=0&&n<=4102444800?n:null;}
+function durationSeconds(v){
+ if(typeof v==="string"&&/^\d{1,2}:\d{2}(?::\d{2})?$/.test(v)){
+  const fields=v.split(":").map(Number);return fields.length===3?fields[0]*3600+fields[1]*60+fields[2]:fields[0]*60+fields[1];
+ }
+ const n=Number(v);return Number.isFinite(n)&&n>0?(n>86400?n/1000:n):0;
+}
+// A schedule can contain starts only. The next actual listed start supplies a missing end.
+// Do not fill an unknown last entry with a guessed duration.
+function completeScheduleEnds(rows,additional=[]){
+ const starts=[...new Set([...rows,...additional].map(p=>p.start).filter(Number.isFinite))].sort((a,b)=>a-b);
+ return rows.map(p=>{
+  const next=starts.find(t=>t>p.start),gap=next-p.start;
+  if(Number.isFinite(next)&&gap<=86400&&(!Number.isFinite(p.end)||p.end<=p.start||p.end_source==="duration"&&p.end>next))return {...p,end:next,end_source:"next"};
+  return p;
+ });
+}
 function normalizeSchedule(raw){const rows=records(raw,["schedule","schedules","result","data","items","response"]);if(rows===null)throw error("Непознат формат на програмата.");
- return rows.flatMap(r=>{if(!isObj(r))return [];const p=r.program,start=stamp(r.timestamp??r.start);if(start===null)return [];
-  let end=stamp(r.end??r.end_timestamp),duration=Number(r.duration)||0;if(Number(r.timestamp??r.start)>1e12||duration>86400)duration/=1000;
-  if(end===null||end<start)end=start+Math.max(0,Math.min(duration,86400));
+ const normalized=rows.flatMap(r=>{if(!isObj(r))return [];const p=r.program,start=stamp(r.timestamp??r.start??r.start_timestamp??r.start_time);if(start===null)return [];
+  let end=stamp(r.end??r.end_timestamp??r.timestamp_end??r.end_time??r.ends_at),source=end!==null&&end>start?"explicit":"missing";
+  const duration=durationSeconds(r.duration);
+  if(source==="missing"&&duration>0&&duration<=86400){end=start+duration;source="duration";}
+  if(source==="missing")end=start;
   const flag=["isCatchupAvailable","is_catchup_available","catchup_available","archive_available"].map(k=>r[k]).find(x=>typeof x==="boolean");
-  return [{title:String((isObj(p)?p.name||p.title:p)||r.name||r.title||"Предаване").slice(0,250),start,end,description:String((isObj(p)?p.description||p.shortDescription:"")||r.description||"").slice(0,4000),archive_available:flag??null}];
+  return [{title:String((isObj(p)?p.name||p.title:p)||r.name||r.title||"Предаване").slice(0,250),start,end,end_source:source,description:String((isObj(p)?p.description||p.shortDescription:"")||r.description||"").slice(0,4000),archive_available:flag??null}];
  }).sort((a,b)=>a.start-b.start);
+ return completeScheduleEnds(normalized);
 }
 function eligible(c,p,now){return p.start<=now&&p.archive_available!==false&&c.archived_days!==0&&(c.archived_days!=null?p.start>=now-c.archived_days*86400:p.archive_available===true&&p.start>=now-MAX_DAYS*86400);}
 function dateKey(ts){const d=new Date(ts*1000);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
@@ -157,27 +176,38 @@ function createClient({fetch:fetcher,storage,crypto:crypt,now=()=>Date.now()/100
   }finally{loginBusy=false;}
  }
  async function refresh(){const s=requireSession();if(refreshLock)return refreshLock;refreshLock=(async()=>{try{const data=await catalog(s.token);if(active()!==s)throw error("Сесията е променена.",401);Object.assign(s,data);guideCache.clear();return data;}catch(e){if(session===s&&(e.httpStatus===401||e.httpStatus===403))logout();throw e;}})().finally(()=>{refreshLock=null;});return refreshLock;}
+ async function readSchedule(s,id,date){
+  const key=id+":"+date,cache=guideCache.get(key);
+  if(cache&&now()-cache.at<300)return cache.programs;
+  const programs=normalizeSchedule(await request("channels/"+id+"/schedule",{token:s.token,params:{channels_id:id,sort:"start",date}}));
+  if(active()!==s)throw error("Сесията е променена.",401);
+  if(guideCache.size>=256)guideCache.delete(guideCache.keys().next().value);guideCache.set(key,{programs,at:now()});return programs;
+ }
  async function guide(id,date){const s=requireSession(),c=s.channels.find(x=>x.id===id);if(!c)throw error("Каналът не е в профила.",403);
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw error("Невалидна дата.");
-  const key=id+":"+date,cache=guideCache.get(key);let programs;
-  if(cache&&now()-cache.at<300)programs=cache.programs;
-  else{programs=normalizeSchedule(await request("channels/"+id+"/schedule",{token:s.token,params:{channels_id:id,sort:"start",date}}));if(active()!==s)throw error("Сесията е променена.",401);if(guideCache.size>=256)guideCache.delete(guideCache.keys().next().value);guideCache.set(key,{programs,at:now()});}
+  let programs=await readSchedule(s,id,date);
+  // A programme at the end of the provider's daily page may finish after midnight.
+  if(programs.some(p=>p.end<=p.start)){
+   const d=new Date(date+"T12:00:00");d.setDate(d.getDate()+1);
+   if(Number.isFinite(d.getTime()))try{programs=completeScheduleEnds(programs,await readSchedule(s,id,dateKey(d.getTime()/1000)));}catch{}
+  }
+  if(active()!==s)throw error("Сесията е променена.",401);
   return {date,programs:programs.map(p=>({...p,can_play_archive:eligible(c,p,now())})),demo:false};
  }
  async function stream(id,ts){const s=requireSession(),c=s.channels.find(x=>x.id===id);if(!c)throw error("Каналът не е в профила.",403);
-  let params={force_https:true,preview:true};if(ts!=null){if(!/^\d{1,10}$/.test(String(ts)))throw error("Невалиден архив.");const t=Number(ts),current=now();if(t>current||t<current-MAX_DAYS*86400)throw error("Архивът е извън допустимия диапазон.",403);
+  let programme=null,params={force_https:true,preview:true};if(ts!=null){if(!/^\d{1,10}$/.test(String(ts)))throw error("Невалиден архив.");const t=Number(ts),current=now();if(t>current||t<current-MAX_DAYS*86400)throw error("Архивът е извън допустимия диапазон.",403);
    // The official web player requests arbitrary positions inside an available EPG entry.
    // Authorize the requested second, including programmes spanning midnight.
    const covers=p=>p.start===t||(p.start<t&&p.end>t);
    const today=await guide(id,dateKey(t));let matches=today.programs.filter(covers);
    if(!matches.length){const prior=new Date(t*1000);prior.setDate(prior.getDate()-1);const prev=await guide(id,dateKey(prior.getTime()/1000));matches=prev.programs.filter(covers);}
    if(!matches.length||matches.some(p=>!p.can_play_archive))throw error("Позицията не е потвърдена в достъпния архив.",403);
-   params={force_https:true,ts:t,type:"hls"};
+   programme=matches.sort((a,b)=>b.start-a.start)[0];params={force_https:true,ts:t,type:"hls"};
   }
   if(active()!==s)throw error("Сесията е променена.",401);
   const raw=await request("channels/"+id+"/stream",{token:s.token,params}),o=objectWith(raw,"hls")||objectWith(raw,"url"),url=safeURL(o?.hls||o?.url);
   if(active()!==s)throw error("Сесията е променена.",401);if(!url)throw error("Доставчикът не върна разрешен HTTPS HLS адрес.");const delay=Number(o?.stream_archive_delay??raw?.stream_archive_delay);
-  return {url,format:"hls",archive:ts!=null,...(Number.isFinite(delay)&&delay>=0&&delay<=300?{archiveDelay:delay}:{})};
+  return {url,format:"hls",archive:ts!=null,...(programme?{programme}:{}),...(Number.isFinite(delay)&&delay>=0&&delay<=300?{archiveDelay:delay}:{})};
  }
  async function api(path,body){if(path==="/api/status")return {paired:!!active(),connected:!!active(),epoch,hlsjs:true};
   if(path==="/api/channels"){const s=requireSession();return {channels:s.channels,categories:s.categories,demo:false,epoch};}
@@ -186,5 +216,5 @@ function createClient({fetch:fetcher,storage,crypto:crypt,now=()=>Date.now()/100
  }
  return {api,login,restore,logout,refresh,savedLogin:()=>read().login,diagnostics:()=>[...report],isConnected:()=>!!active()};
 }
-return {createClient,normalizeChannels,buildCategories,normalizeSchedule,eligible};
+return {createClient,normalizeChannels,buildCategories,normalizeSchedule,completeScheduleEnds,eligible};
 });

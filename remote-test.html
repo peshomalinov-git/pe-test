@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="bg">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Remote test · v2.5</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark;background:#0b0e12;color:#f2f3f5;font-family:Arial,Helvetica,sans-serif;font-size:clamp(14px,1.42vw,24px)}body{margin:0;padding:clamp(10px,2vw,28px)}h1,h2,p{margin:0}h1{font-size:1.55rem}h2{font-size:1rem;color:#c5c8cb;margin-bottom:8px}.header{display:flex;align-items:center;justify-content:space-between;gap:12px}.version{color:#ffb500;font-size:.8rem}p.instructions{margin:10px 0 16px;line-height:1.4;color:#d4d7da}.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.panel,.metric{border:1px solid #38404a;background:#171c24;border-radius:10px;padding:13px}.metric span{display:block;color:#aab1bb;font-size:.78rem}.metric strong{font-size:1.9rem;color:#ffb500;display:block;margin-top:3px;font-variant-numeric:tabular-nums}.content{display:grid;grid-template-columns:1fr 1.2fr;gap:10px;margin-top:10px}.line{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #ffffff10}.line span:last-child{font-variant-numeric:tabular-nums;text-align:right}.log{font:clamp(12px,1.05vw,19px)/1.45 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;min-height:8em;margin:0;color:#d7e3ed}.buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}button{background:#242d38;color:#fff;border:1px solid #526071;border-radius:8px;min-height:42px;padding:8px 14px;font:inherit;font-size:.78rem;cursor:pointer}button:focus,button:hover{outline:2px solid #ffb500}button[aria-pressed=true]{background:#ffb500;color:#14110b}.note{font-size:.77rem;color:#abb4be;margin-top:10px;line-height:1.4}.result{color:#ffdb85;font-weight:bold;font-size:.85rem;margin-top:10px}.hide-cursor,.hide-cursor *{cursor:url("./static/transparent-cursor.png") 0 0,none!important}@media(max-width:700px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.content{grid-template-columns:1fr}}
+</style>
+<script defer src="./static/remote-diagnostic.js?v=25"></script>
+</head>
+<body tabindex="-1">
+<header class="header"><h1>Тест на дистанционното</h1><span class="version">v2.5</span></header>
+<p class="instructions">Натисни ↑ ↓ ← → по веднъж, задръж → за 5 секунди и натисни OK. Снимай резултата, без да местиш мишката допълнително.</p>
+<section class="cards" aria-label="Броячи">
+  <div class="metric"><span>Клавиши надолу (keydown)</span><strong id="keys">0</strong></div>
+  <div class="metric"><span>Клавиши нагоре (keyup)</span><strong id="ups">0</strong></div>
+  <div class="metric"><span>Движения на мишката</span><strong id="moves">0</strong></div>
+  <div class="metric"><span>Кликвания</span><strong id="clicks">0</strong></div>
+</section>
+<div class="content">
+  <section class="panel"><h2>Посоки и позиция</h2>
+    <div class="line"><span>↑</span><span id="up">0</span></div>
+    <div class="line"><span>↓</span><span id="down">0</span></div>
+    <div class="line"><span>←</span><span id="left">0</span></div>
+    <div class="line"><span>→</span><span id="right">0</span></div>
+    <div class="line"><span>OK / повторения</span><span id="ok-repeat">0 / 0</span></div>
+    <div class="line"><span>Курсор X, Y / ΔX, ΔY</span><span id="coords">—</span></div>
+    <div class="line"><span>Събития pointermove</span><span id="pointer">0</span></div>
+    <div class="line"><span>Размер на страницата</span><span id="viewport">—</span></div>
+    <p class="result" id="result">Очаквам натискане…</p>
+  </section>
+  <section class="panel"><h2>Последни събития</h2><pre class="log" id="log" aria-live="off">—</pre></section>
+</div>
+<div class="buttons">
+ <button id="reset">Нулирай</button>
+ <button id="cursor" aria-pressed="false">Скриване на курсора</button>
+ <button id="fullscreen">Цял екран</button>
+ <button id="lock">Pointer Lock (10 сек.)</button>
+ <button id="focus">Фокус за тест</button>
+</div>
+<p class="note" id="browser-status">Тестът не изисква вход. Данните остават на тази страница.</p>
+</body>
+</html>

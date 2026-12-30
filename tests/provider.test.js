@@ -66,6 +66,23 @@ test("timestamp seek validates an entitled programme spanning midnight",async()=
  const r=await c.api("/api/stream/12?ts="+ts);assert.equal(r.archive,true);assert.equal(f.calls.at(-1).params.ts,String(ts));
  await assert.rejects(c.api("/api/stream/12?ts="+(end+1)),e=>e.httpStatus===403);
 });
+test("start-only schedule determines programme end using the next confirmed start",async()=>{
+ const rows=normalizeSchedule({schedule:[{timestamp:past-1800,name:"Start only",archive_available:true},{timestamp:past,name:"Next",archive_available:true}]});
+ assert.equal(rows[0].end,past);assert.equal(rows[1].end,past);assert.equal(rows[0].end_source,"next");
+ const f=fixture({scheduleByDate:d=>[{start:past-1800,name:"Start only",archive_available:true},{start:past,name:"Next",archive_available:true}]});
+ const c=f.client();await c.login("testuser","testpassword",true);
+ const r=await c.api("/api/stream/12?ts="+(past-900));
+ assert.equal(r.programme.start,past-1800);assert.equal(r.programme.end,past);assert.equal(r.programme.end_source,"next");
+});
+test("last start-only programme gets its end from the next daily EPG page",async()=>{
+ const midnight=new Date(fixedNow*1000);midnight.setHours(0,0,0,0);
+ const start=Math.floor(midnight.getTime()/1000)-1800,end=start+3600;
+ const prior=new Date(start*1000);
+ const key=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
+ const f=fixture({scheduleByDate:d=>d===key(prior)?[{start,title:"Late",archive_available:true}]:d===key(midnight)?[{start:end,title:"Early",archive_available:true}]:[]});
+ f.setClock(Math.max(fixedNow,end+1));const c=f.client();await c.login("testuser","testpassword",true);
+ const r=await c.api("/api/stream/12?ts="+(start+2400));assert.equal(r.programme.end,end);
+});
 test("successful login remembers only the device token; restart needs neither password nor registration",async()=>{
  const f=fixture(),c=f.client();f.setLoginDenied(true);
  await assert.rejects(c.login("testuser","wrong-password",true),e=>e.httpStatus===401);
