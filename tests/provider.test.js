@@ -6,7 +6,7 @@ const {createClient,normalizeChannels,buildCategories,normalizeSchedule}=require
 const fixedNow=Math.floor(Date.now()/1000),past=fixedNow-60;
 const date=new Date(past*1000),dateKey=date.getFullYear()+"-"+String(date.getMonth()+1).padStart(2,"0")+"-"+String(date.getDate()).padStart(2,"0");
 const initial="MOCK-INITIAL",final="MOCK-DEVICE",deviceId="00000000-0000-4000-8000-000000000022";
-function fixture({deny=false,failStorage=false}={}){
+function fixture({deny=false,failStorage=false,scheduleByDate=null}={}){
  const stored=new Map(),calls=[],devices=[{id:"00000000-0000-4000-8000-000000000099",serial:"00000000-0000-4000-8000-000000000100"}];
  const storage={getItem:k=>stored.get(k)||null,setItem:(k,v)=>{if(failStorage)throw Error();stored.set(k,v);},removeItem:k=>{if(failStorage)throw Error();stored.delete(k);}};
  let denied=deny,loginDenied=false,catalogDenied=false,networkDown=false,expiry=null,clock=fixedNow;
@@ -21,7 +21,7 @@ function fixture({deny=false,failStorage=false}={}){
   else{assert.equal(token,final);
    if(path==="channels"&&catalogDenied){status=401;data={error:"Expired"};}else if(path==="channels"){assert.equal(u.searchParams.get("channels_version"),"2");data={channels:[{id:12,num:1,name:"Test 1",archived_days:14,categories:[{id:2,name:"Films"}]},{id:13,num:2,name:"Test 2",archived_days:0},{id:14,name:"Locked",locked:true}]};}
    else if(path==="channels/categories")data={categories:[{id:1,name:"Всички",channel_ids:[12,13,14]},{id:2,name:"Films",channels:[12]},{id:3,name:"Empty",channels:[]}]};
-   else if(path.endsWith("/schedule"))data={schedules:[{start:past,end:fixedNow+60,title:"Current",archive_available:true},{start:past-60,end:past,title:"Blocked",archive_available:false}]};
+   else if(path.endsWith("/schedule"))data={schedules:scheduleByDate?scheduleByDate(u.searchParams.get("date")):[{start:past,end:fixedNow+60,title:"Current",archive_available:true},{start:past-60,end:past,title:"Blocked",archive_available:false}]};
    else if(path.endsWith("/stream")){if(denied){status=401;data={error:"PRIVATE"};}else data={hls:"https://example.invalid/stream.m3u8"};}
    else throw Error("Unexpected route");
   }
@@ -40,6 +40,14 @@ test("login is explicit; authorization, own device, remembered serial, catalog a
  const d=await c.api("/api/guide/12?date="+dateKey);assert.equal(d.programs[1].can_play_archive,true);assert.equal(d.programs[0].can_play_archive,false);
  assert.equal((await c.api("/api/stream/12")).url,"https://example.invalid/stream.m3u8");assert.equal(f.calls.at(-1).params.preview,"true");
  assert.equal((await c.api("/api/stream/12?ts="+past)).archive,true);assert.equal(f.calls.at(-1).params.type,"hls");
+ assert.equal((await c.api("/api/stream/12?ts="+(past+30))).archive,true);
+ assert.equal(f.calls.at(-1).params.ts,String(past+30));
+ const count=f.calls.filter(x=>x.path.endsWith("/stream")).length;
+ await assert.rejects(c.api("/api/stream/12?ts="+(past-30)),e=>e.httpStatus===403);
+ await assert.rejects(c.api("/api/stream/12?ts="+(fixedNow+1)),e=>e.httpStatus===403);
+ await assert.rejects(c.api("/api/stream/12?ts="+(past-180)),e=>e.httpStatus===403);
+ assert.equal(f.calls.filter(x=>x.path.endsWith("/stream")).length,count);
+
  await assert.rejects(c.api("/api/stream/12?ts="+(past-60)),e=>e.httpStatus===403);
  await assert.rejects(c.api("/api/stream/13?ts="+past),e=>e.httpStatus===403);
  await assert.rejects(c.api("/api/stream/14"),e=>e.httpStatus===403);
@@ -47,6 +55,16 @@ test("login is explicit; authorization, own device, remembered serial, catalog a
  c.logout();assert.equal((await c.api("/api/status")).paired,false);
  const memory=[...f.stored.values()].join();for(const secret of ["testpassword",initial,final,deviceId])assert(!memory.includes(secret));
  const c2=f.client();assert.equal(c2.savedLogin(),"testuser");await c2.login("testuser","testpassword");assert.equal(f.devices.length,2);
+});
+test("timestamp seek validates an entitled programme spanning midnight",async()=>{
+ const midnight=new Date(fixedNow*1000);midnight.setHours(0,0,0,0);
+ const start=Math.floor(midnight.getTime()/1000)-1800,end=start+3600,ts=start+2400;
+ const prior=new Date(start*1000);
+ const day=[prior.getFullYear(),String(prior.getMonth()+1).padStart(2,"0"),String(prior.getDate()).padStart(2,"0")].join("-");
+ const f=fixture({scheduleByDate:d=>d===day?[{start,end,title:"Over midnight",archive_available:true}]:[]});
+ f.setClock(Math.max(fixedNow,end+1));const c=f.client();await c.login("testuser","testpassword",true);
+ const r=await c.api("/api/stream/12?ts="+ts);assert.equal(r.archive,true);assert.equal(f.calls.at(-1).params.ts,String(ts));
+ await assert.rejects(c.api("/api/stream/12?ts="+(end+1)),e=>e.httpStatus===403);
 });
 test("successful login remembers only the device token; restart needs neither password nor registration",async()=>{
  const f=fixture(),c=f.client();f.setLoginDenied(true);

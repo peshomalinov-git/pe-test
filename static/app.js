@@ -2,10 +2,10 @@
 const $=id=>document.getElementById(id);
 const video=$("video");
 const state={channels:[],categories:[],filtered:[],selected:null,filter:"all",category:"",query:"",demo:true,epoch:null,hls:null,hlsjs:false,request:0,lastKey:"—",mouseMoves:0,mode:"—",playbackError:"—",playbackStage:"—",remote:false,lastDirection:"—",guideRequest:0,programs:[],guideDate:"",programFocus:null};
-state.archiveProgram=null;state.userPaused=false;state.archiveOrigin=null;state.pendingSeek=null;state.transition=null;state.detailFromWatch=false;state.detailProgram=null;state.detailChannel=null;state.browseChannel=null;state.fullView=false;state.awaitGesture=false;
-let guideTimer=null,watchTimer=null,guideFocusOnLoad=false,favoriteToastTimer=null;
+state.archiveProgram=null;state.userPaused=false;state.archiveOrigin=null;state.archiveTs=null;state.seekPlan=null;state.archiveDelay=30;state.pausedAt=null;state.transition=null;state.detailFromWatch=false;state.detailProgram=null;state.detailChannel=null;state.browseChannel=null;state.fullView=false;state.awaitGesture=false;
+let guideTimer=null,watchTimer=null,guideFocusOnLoad=false,favoriteToastTimer=null,seekTimer=null;
 const transport=window.SeekPolicy,seekHold=transport.hold(),pointerSeekHold=transport.hold();
-let infoLoading=false,sliderDragging=false,seekMessage="",seekMessageUntil=0,playbackGuide=null,infoRequest=0,lastFullPointer=-Infinity,lastFullPointerDirection=null,lastFullKey=-Infinity,lastFullOK=-Infinity,fullExitKey=null;
+let liveGuideTask=null,lastLiveGuideAt=0,infoLoading=false,sliderDragging=false,seekMessage="",seekMessageUntil=0,playbackGuide=null,infoRequest=0,lastFullPointer=-Infinity,lastFullPointerDirection=null,lastFullKey=-Infinity,lastFullOK=-Infinity,fullExitKey=null;
 let guideDays=new Map(),guidePending=new Set(),guideStarted=false,guideMin=0,guideMax=0,guideBaseDate=null,guideScrollPause=0;
 const guideBusy={back:false,forward:false};
 const startupMode=window.RemotePolicy.startupRemote(location.search,navigator.userAgent);
@@ -175,6 +175,7 @@ function markBrowseChannel(){
 }
 function setBrowseChannel(c,immediate=false,force=false){
  if(!force&&state.browseChannel?.id===c?.id){return;}
+ if(state.selected&&!state.archiveProgram&&state.browseChannel?.id===state.selected.id&&state.programs.length)playbackGuide={id:state.selected.id,programs:state.programs.slice()};
  clearTimeout(guideTimer);guideTimer=null;guideFocusOnLoad=false;state.guideRequest++;
  state.browseChannel=c;clearGuideState();
  markBrowseChannel();updateNow();
@@ -200,8 +201,8 @@ function updateNow(){
  safeText($("watch-channel"),playing?.name||"");safeText($("watch-program"),currentPlayingProgram()?.title||"");updateTransport();
 }
 function resetPlayback(){
- state.request++;state.guideRequest++;clearTimeout(guideTimer);clearTimeout(watchTimer);guideTimer=null;guideFocusOnLoad=false;
- closeFullView(false);exitPointerLock();exitNative();stopVideo();state.selected=null;state.browseChannel=null;state.archiveProgram=null;state.userPaused=false;state.archiveOrigin=null;state.pendingSeek=null;state.transition=null;playbackGuide=null;clearGuideState();state.awaitGesture=false;
+ cancelTimestampSeek();state.request++;state.guideRequest++;clearTimeout(guideTimer);clearTimeout(watchTimer);guideTimer=null;guideFocusOnLoad=false;
+ closeFullView(false);exitPointerLock();exitNative();stopVideo();state.selected=null;state.browseChannel=null;state.archiveProgram=null;state.userPaused=false;state.archiveOrigin=null;state.archiveTs=null;state.pausedAt=null;state.transition=null;playbackGuide=null;clearGuideState();state.awaitGesture=false;
  $("program-dialog").hidden=true;$("dialog").hidden=true;$("watch-overlay").hidden=true;
  $("guide-items").replaceChildren(el("div","guide-empty","Маркирай канал, за да видиш програмата."));
  safeText($("guide-date"),"");safeText($("guide-status"),"");$("video-placeholder").hidden=false;status("",false);
@@ -261,6 +262,7 @@ function loadLibrary(){
 async function playStream(stream,seq){
  if(seq!==state.request)return;
  const url=stream.url,format=stream.format;
+ if(Number.isFinite(stream.archiveDelay))state.archiveDelay=stream.archiveDelay;
  let usedFallback=false, triedMP4=false;
  const fallback=async()=>{
   if(seq!==state.request)return;
@@ -301,9 +303,10 @@ function samePlaying(c,program){
 }
 async function choose(c,program=null,keepGuide=false,options={}){
  const same=samePlaying(c,program);
- if(same&&!options.force){if(!options.automatic){openFullView();if(!program){goLive();}else if(state.userPaused||state.awaitGesture){state.userPaused=false;safePlay();}showWatchOverlay();}return;}
+ cancelTimestampSeek();
+ if(same&&!options.force){if(!options.automatic){openFullView();if(!program){goLive();}else if(state.userPaused||state.awaitGesture){state.userPaused=false;state.pausedAt=null;safePlay();}showWatchOverlay();}return;}
  const seq=++state.request;
- state.selected=c;state.archiveProgram=program;sliderDragging=false;state.userPaused=!!options.paused;state.archiveOrigin=null;state.pendingSeek=Number.isFinite(options.offset)&&options.offset>0?{offset:options.offset,deadline:Date.now()+10000}:null;state.transition=null;playbackGuide=null;seekMessage="";seekMessageUntil=0;state.mode="—";state.playbackError="—";state.awaitGesture=false;state.playbackStage="API за стрийм";
+ state.selected=c;state.archiveProgram=program;sliderDragging=false;state.userPaused=!!options.paused;state.archiveOrigin=null;state.archiveTs=program?Math.floor(Number.isFinite(options.ts)?options.ts:program.start+(Number(options.offset)||0)):null;state.pausedAt=state.userPaused?state.archiveTs:null;state.transition=null;playbackGuide=null;lastLiveGuideAt=0;state.archiveDelay=30;seekMessage="";seekMessageUntil=0;state.mode="—";state.playbackError="—";state.awaitGesture=false;state.playbackStage="API за стрийм";
  // Opening or closing the menu never touches playback. Only selecting new content does.
  stopVideo();
  if(options.automatic&&state.browseChannel?.id!==c.id){/* Preserve a different channel being browsed behind the playback. */}
@@ -316,7 +319,7 @@ async function choose(c,program=null,keepGuide=false,options={}){
  status("Зареждане на "+(program?program.title:c.name)+"…");
  if(!options.automatic||state.fullView)openFullView();
  if(state.fullView)showWatchOverlay();
- try{const stream=await api("/api/stream/"+encodeURIComponent(c.id)+(program?"?ts="+encodeURIComponent(Math.floor(program.start)):""));if(seq!==state.request)return;state.playbackStage="Стрийм адресът е получен";await playStream(stream,seq);}
+ try{const stream=options.stream||await api(streamRoute(c,state.archiveTs));if(seq!==state.request)return;state.playbackStage="Стрийм адресът е получен";await playStream(stream,seq);}
  catch(err){if(seq===state.request)noteVideoError(err.message);}
 }
 function formatTime(n){try{return new Date(n*1000).toLocaleTimeString("bg-BG",{hour:"2-digit",minute:"2-digit"})}catch{return "—"}}
@@ -480,26 +483,51 @@ function currentPlayingProgram(){
  if(state.archiveProgram)return state.archiveProgram;
  if(!state.selected)return null;
  const now=Date.now()/1000;
- const source=state.browseChannel?.id===state.selected.id?state.programs:playbackGuide?.id===state.selected.id?playbackGuide.programs:[];
- return source.find(p=>p.start<=now&&p.end>now)||null;
+ const current=p=>p.start<=now&&p.end>now;
+ return (state.browseChannel?.id===state.selected.id?state.programs.find(current):null)||(playbackGuide?.id===state.selected.id?playbackGuide.programs.find(current):null)||null;
 }
 function seekNote(message){seekMessage=message;seekMessageUntil=Date.now()+5000;updateTransport();if(state.fullView)showWatchOverlay();}
+function streamRoute(c,ts){return "/api/stream/"+encodeURIComponent(c.id)+(ts!=null?"?ts="+encodeURIComponent(Math.floor(ts)):"");}
+function nowSeconds(){return Date.now()/1000;}
+function playbackTimestamp(){
+ if(state.seekPlan)return state.seekPlan.ts;
+ if(state.userPaused&&Number.isFinite(state.pausedAt))return state.pausedAt;
+ const current=Number(video.currentTime)||0;
+ if(state.archiveProgram&&Number.isFinite(state.archiveTs)){
+  return state.archiveTs+(state.archiveOrigin===null?0:Math.max(0,current-state.archiveOrigin));
+ }
+ const ranges=transport.ranges(video),edge=ranges[ranges.length-1]?.end;
+ return nowSeconds()-(Number.isFinite(edge)?Math.max(0,edge-current):0);
+}
+function programmeTimeline(){
+ const p=currentPlayingProgram(),now=nowSeconds();
+ if(!p||!Number.isFinite(p.start)||!Number.isFinite(p.end)||p.end<=p.start)return null;
+ return {p,length:p.end-p.start,limit:Math.max(0,Math.min(p.end,now)-p.start),position:Math.max(0,Math.min(p.end-p.start,playbackTimestamp()-p.start))};
+}
 function updateTransport(){
  const selected=!!state.selected,rs=selected?transport.ranges(video):[],lo=rs[0]?.start,hi=rs[rs.length-1]?.end,available=rs.length>0&&hi-lo>.25;
- const current=Number(video.currentTime)||0,slider=$("watch-slider");
+ const current=Number(video.currentTime)||0,slider=$("watch-slider"),timeline=selected?programmeTimeline():null;
  const paused=state.userPaused;
  safeText($("watch-pause"),paused?"▶ Пусни":"Ⅱ Пауза");safeText($("play-pause"),paused?"Пусни":"Пауза");
  $("watch-stop").hidden=!paused||!selected;
  $("watch-pause").disabled=!selected;$("play-pause").disabled=!selected;
  for(const id of ["watch-back","watch-forward","seek-back","seek-forward"])$(id).disabled=!selected;
  $("watch-live").disabled=!selected;$("return-live").disabled=!selected;
- slider.disabled=!available;
- if(!sliderDragging){slider.min=available?String(lo):"0";slider.max=available?String(hi):"1";slider.value=available?String(Math.max(lo,Math.min(hi,current))):"0";}
- const position=sliderDragging?Number(slider.value):current;
- safeText($("watch-position"),available?(state.archiveProgram?transport.format(position-lo):hi-position<=2?"На живо":"−"+transport.format(hi-position)):"—");
- safeText($("watch-duration"),available?transport.format(hi-lo):"—");
- safeText($("watch-seek-note"),Date.now()<seekMessageUntil?seekMessage:available?(state.archiveProgram?"Достъпен прозорец на архива":"Достъпен прозорец на живия поток"):"Превъртането не е налично за този поток");
- safeText($("watch-program"),currentPlayingProgram()?.title||"");
+ const canSeek=!!timeline&&(timeline.p.can_play_archive||available);
+ slider.disabled=!(canSeek||available);
+ if(timeline){
+  if(!sliderDragging){slider.min="0";slider.max=String(Math.max(1,Math.floor(timeline.limit)));slider.value=String(Math.round(Math.min(timeline.position,timeline.limit)));}
+  safeText($("watch-position"),transport.format(sliderDragging?Number(slider.value):timeline.position));
+  safeText($("watch-duration"),transport.format(timeline.length));
+ }else{
+  if(!sliderDragging){slider.min=available?String(lo):"0";slider.max=available?String(hi):"1";slider.value=available?String(Math.max(lo,Math.min(hi,current))):"0";}
+  const position=sliderDragging?Number(slider.value):current;
+  safeText($("watch-position"),available?(hi-position<=2?"На живо":"−"+transport.format(hi-position)):"—");
+  safeText($("watch-duration"),available?transport.format(hi-lo):"—");
+ }
+ const message=Date.now()<seekMessageUntil?seekMessage:state.seekPlan?"Превъртане до "+formatTime(state.seekPlan.ts)+"…":timeline?(timeline.p.can_play_archive?"Програма · превъртане в достъпния архив":"Програма · превъртане само в наличния HLS прозорец"):available?"HLS прозорец · няма данни за предаването":"Превъртането не е налично за този поток";
+ safeText($("watch-seek-note"),message);
+ safeText($("watch-program"),timeline?.p.title||currentPlayingProgram()?.title||"");
 }
 function seekTo(t,direction=0){
  const rs=transport.ranges(video),target=transport.target(rs,t,direction);
@@ -508,12 +536,20 @@ function seekTo(t,direction=0){
 }
 function togglePause(){
  if(!state.selected)return;
- if(state.userPaused||state.awaitGesture){state.userPaused=false;safePlay();}else{state.userPaused=true;video.pause();}
+ if(state.userPaused||state.awaitGesture){
+  const wasPaused=state.userPaused,pausedAt=state.pausedAt;
+  state.userPaused=false;state.pausedAt=null;
+  const rs=transport.ranges(video),current=Number(video.currentTime)||0;
+  // Recover a position evicted by the short sliding HLS window after a long pause.
+  if(wasPaused&&Number.isFinite(pausedAt)&&!state.archiveProgram&&nowSeconds()-pausedAt>Math.max(30,(rs[rs.length-1]?.end||0)-(rs[0]?.start||0))+5&&currentPlayingProgram()?.can_play_archive){queueTimestampSeek(pausedAt,true);}
+  else if(wasPaused&&Number.isFinite(pausedAt)&&state.archiveProgram&&rs.length&&current<rs[0].start){queueTimestampSeek(pausedAt,true);}
+  else safePlay();
+ }else{state.pausedAt=playbackTimestamp();state.userPaused=true;video.pause();}
  updateTransport();if(state.fullView)showWatchOverlay();
 }
 function stopStream(){
  if(!state.selected)return;
- state.request++;infoRequest++;state.transition=null;state.pendingSeek=null;state.archiveOrigin=null;state.userPaused=false;state.awaitGesture=false;
+ cancelTimestampSeek();state.request++;infoRequest++;state.transition=null;state.archiveTs=null;state.pausedAt=null;state.archiveOrigin=null;state.userPaused=false;state.awaitGesture=false;
  state.selected=null;state.archiveProgram=null;playbackGuide=null;sliderDragging=false;seekMessage="";seekMessageUntil=0;
  $("program-dialog").hidden=true;state.detailFromWatch=false;closeFullView();stopVideo();
  $("video-placeholder").hidden=true;status("",false);renderChannels();markPlayingProgram();updateNow();
@@ -521,9 +557,10 @@ function stopStream(){
 $("stop-stream").onclick=stopStream;$("watch-stop").onclick=stopStream;
 function goLive(){
  const c=state.selected;if(!c)return;
+ cancelTimestampSeek();
  if(state.archiveProgram){choose(c,null,true);return;}
  const rs=transport.ranges(video);
- if(rs.length){seekTo(rs[rs.length-1].end,1);state.userPaused=false;safePlay();updateTransport();}else if(state.userPaused||state.awaitGesture){choose(c,null,true,{force:true});}else seekNote("Вече гледаш на живо.");
+ if(rs.length){seekTo(rs[rs.length-1].end,1);state.userPaused=false;state.pausedAt=null;safePlay();updateTransport();}else if(state.userPaused||state.awaitGesture){choose(c,null,true,{force:true});}else seekNote("Вече гледаш на живо.");
 }
 async function adjacentProgram(direction,offset=null){
  const c=state.selected,p=state.archiveProgram,seq=state.request;
@@ -552,48 +589,110 @@ async function adjacentProgram(direction,offset=null){
   await choose(c,next,true,{automatic:true,offset:position,paused:state.userPaused});
  }finally{if(state.transition===marker)state.transition=null;}
 }
+// Keep a fixed origin for the requested timestamp; the 30-second seekable window may move.
 function updateArchivePosition(){
  if(!state.selected||!state.archiveProgram||!state.mediaReady||state.playbackStage==="API за стрийм")return;
- const rs=transport.ranges(video);if(!rs.length)return;
- if(state.archiveOrigin===null)state.archiveOrigin=rs[0].start;
- if(state.pendingSeek){
-  const wanted=state.archiveOrigin+state.pendingSeek.offset,hi=rs[rs.length-1].end;
-  if(wanted<=hi||Date.now()>=state.pendingSeek.deadline){
-   state.pendingSeek=null;seekTo(wanted,1);
-   if(wanted>hi)seekNote("Достигната е най-близката достъпна позиция.");
+ if(state.archiveOrigin===null){
+  const rs=transport.ranges(video);
+  if(rs.length)state.archiveOrigin=rs[0].start;
+  else if(!video.paused&&Number.isFinite(video.currentTime)&&video.currentTime>0)state.archiveOrigin=video.currentTime;
+ }
+}
+function cancelTimestampSeek(){
+ clearTimeout(seekTimer);seekTimer=null;state.seekPlan=null;
+}
+function containsTimestamp(p,ts){return p&&Number.isFinite(p.start)&&Number.isFinite(p.end)&&p.start<=ts&&ts<p.end;}
+async function programForTimestamp(c,ts,plan){
+ const direct=state.archiveProgram;
+ if(containsTimestamp(direct,ts))return direct;
+ const seen=state.browseChannel?.id===c.id?state.programs:playbackGuide?.id===c.id?playbackGuide.programs:[];
+ const known=seen.find(p=>containsTimestamp(p,ts));if(known)return known;
+ const previous=new Date(ts*1000);previous.setDate(previous.getDate()-1);
+ for(const date of new Set([localDateKey(new Date(ts*1000)),localDateKey(previous)])){
+  try{const data=await api("/api/guide/"+encodeURIComponent(c.id)+"?date="+encodeURIComponent(date));if(state.seekPlan!==plan)return null;
+   const p=(data.programs||[]).find(p=>containsTimestamp(p,ts));if(p)return p;
+  }catch{}
+ }
+ return null;
+}
+function queueTimestampSeek(ts,immediate=false){
+ if(!state.selected||!Number.isFinite(ts))return;
+ clearTimeout(seekTimer);state.transition=null;completedRequest=-1;
+ state.seekPlan={ts:Math.floor(Math.min(nowSeconds(),ts)),channel:state.selected,request:state.request};
+ seekMessage="";seekMessageUntil=0;updateTransport();if(state.fullView)showWatchOverlay();
+ if(immediate)return flushTimestampSeek();
+ // Holding the remote accumulates the target. Fetch once when input stops.
+ seekTimer=setTimeout(flushTimestampSeek,600);
+}
+async function flushTimestampSeek(){
+ clearTimeout(seekTimer);seekTimer=null;
+ const plan=state.seekPlan;if(!plan||plan.busy)return;plan.busy=true;
+ const {channel:c,ts,request:seq}=plan;
+ const valid=()=>state.seekPlan===plan&&state.request===seq&&state.selected?.id===c.id;
+ try{
+  // Close to the live edge (including the provider's archive delay), use the live stream.
+  if(ts>=nowSeconds()-Math.max(1,state.archiveDelay)&&state.archiveProgram){
+   if(valid())choose(c,null,true,{automatic:true,paused:state.userPaused});return;
   }
+  const rs=transport.ranges(video),current=Number(video.currentTime)||0;
+  const mediaTarget=state.archiveProgram&&state.archiveOrigin!==null?state.archiveOrigin+ts-state.archiveTs:rs.length?rs[rs.length-1].end+ts-nowSeconds():NaN;
+  const local=rs.some(r=>mediaTarget>=r.start&&mediaTarget<r.end-.15);
+  if(local&&(!state.archiveProgram||(ts>=state.archiveTs&&containsTimestamp(state.archiveProgram,ts)))){
+   if(valid()){state.seekPlan=null;if(state.userPaused)state.pausedAt=ts;seekTo(mediaTarget);if(!state.userPaused&&video.paused)safePlay();}return;
+  }
+  if(!state.archiveProgram&&ts>=nowSeconds()-Math.max(1,state.archiveDelay)){
+   if(valid()){state.seekPlan=null;if(rs.length){if(state.userPaused)state.pausedAt=ts;seekTo(mediaTarget);if(!state.userPaused&&video.paused)safePlay();}else seekNote("Вече гледаш на живо.");}return;
+  }
+  const p=await programForTimestamp(c,ts,plan);if(!valid())return;
+  if(!p?.can_play_archive){state.seekPlan=null;seekNote("Тази позиция не е налична в архива.");return;}
+  // Obtain the authorized URL before stopping the current stream. A denied seek leaves playback intact.
+  const stream=await api(streamRoute(c,ts));if(!valid())return;
+  await choose(c,p,true,{automatic:true,force:true,ts,paused:state.userPaused,stream});
+ }catch(err){
+  if(valid()){state.seekPlan=null;if(!state.userPaused&&video.paused)safePlay();seekNote("Превъртането е отказано: "+(err.message||"грешка"));}
+ }finally{
+  if(valid()){state.seekPlan=null;updateTransport();}
  }
 }
 function seekBy(delta){
  if(!state.selected||!delta)return;
  updateArchivePosition();
- const rs=transport.ranges(video),current=Number(video.currentTime)||0,t=current+delta,p=state.archiveProgram;
- if(rs.length&&p&&state.archiveOrigin!==null&&!state.pendingSeek){
-  // Cross a real programme boundary only when the original start is still known,
-  // not when a sliding HLS window has merely evicted the earlier media.
-  const elapsed=current-state.archiveOrigin,length=p.end-p.start;
-  if(delta<0&&elapsed+delta<0&&rs[0].start<=state.archiveOrigin+1){adjacentProgram(-1,elapsed+delta);return;}
-  if(delta>0&&length>0&&elapsed+delta>=length){adjacentProgram(1,elapsed+delta-length);return;}
+ const current=Number(video.currentTime)||0,rs=transport.ranges(video),target=current+delta;
+ // In live mode keep an exact in-buffer 20/60s seek local. Outside that window use the official timestamp route.
+ if(!state.archiveProgram&&!state.seekPlan&&rs.some(r=>target>=r.start&&target<r.end-.15)){
+  if(state.userPaused&&Number.isFinite(state.pausedAt))state.pausedAt+=delta;
+  seekTo(target,Math.sign(delta));return;
  }
- seekTo(t,Math.sign(delta));
+ if(state.archiveProgram||currentPlayingProgram()?.can_play_archive||(!currentPlayingProgram()&&state.selected.archived_days>0)||state.seekPlan){
+  queueTimestampSeek(playbackTimestamp()+delta);return;
+ }
+ seekTo(target,Math.sign(delta));
 }
 $("return-live").onclick=$("watch-live").onclick=goLive;
 $("play-pause").onclick=$("watch-pause").onclick=togglePause;
 $("seek-back").onclick=$("watch-back").onclick=()=>seekBy(-20);
 $("seek-forward").onclick=$("watch-forward").onclick=()=>seekBy(20);
 $("watch-slider").addEventListener("input",()=>{sliderDragging=true;updateTransport();showWatchOverlay();});
-$("watch-slider").addEventListener("change",()=>{const t=Number($("watch-slider").value);sliderDragging=false;seekTo(t);});
+$("watch-slider").addEventListener("change",()=>{const t=Number($("watch-slider").value),timeline=programmeTimeline();sliderDragging=false;if(timeline)queueTimestampSeek(timeline.p.start+t,true);else seekTo(t);});
 $("watch-slider").addEventListener("pointercancel",()=>{sliderDragging=false;updateTransport();showWatchOverlay();});
 for(const event of ["loadedmetadata","durationchange","progress","timeupdate","seeked","play","pause","playing"])video.addEventListener(event,()=>{
  if(event==="loadedmetadata"||event==="playing")state.mediaReady=true;
  updateArchivePosition();updateTransport();
  const p=state.archiveProgram;
- if(event==="timeupdate"&&p&&state.archiveOrigin!==null&&!state.pendingSeek&&!state.userPaused&&!state.transition&&p.end>p.start&&Number(video.currentTime)-state.archiveOrigin>=p.end-p.start)advanceArchive();
+ if(event==="timeupdate"&&p&&state.archiveOrigin!==null&&!state.seekPlan&&!state.userPaused&&!state.transition&&p.end>p.start&&playbackTimestamp()>=p.end)advanceArchive();
 });
 let completedRequest=-1;
 function advanceArchive(){if(!state.archiveProgram||!state.mediaReady||completedRequest===state.request||state.transition)return;completedRequest=state.request;adjacentProgram(1);}
-video.addEventListener("ended",advanceArchive);
-setInterval(()=>{if(state.selected){updateArchivePosition();updateTransport();}},1000);
+video.addEventListener("ended",()=>{if(state.archiveProgram&&playbackTimestamp()>=state.archiveProgram.end-3)advanceArchive();else if(state.archiveProgram)seekNote("Потокът приключи преди края на предаването.");});
+async function ensureLiveGuide(){
+ if(!state.selected||state.archiveProgram||currentPlayingProgram()||liveGuideTask||Date.now()-lastLiveGuideAt<30000)return;
+ const c=state.selected,seq=state.request,task={};liveGuideTask=task;lastLiveGuideAt=Date.now();
+ try{
+  const result=await api("/api/guide/"+encodeURIComponent(c.id)+"?date="+encodeURIComponent(localDateKey(new Date())));
+  if(seq===state.request&&state.selected?.id===c.id){playbackGuide={id:c.id,programs:result.programs||[]};updateTransport();}
+ }catch{}finally{if(liveGuideTask===task)liveGuideTask=null;}
+}
+setInterval(()=>{if(state.selected){updateArchivePosition();updateTransport();ensureLiveGuide();}},1000);
 async function togglePlayingInfo(){
  if(!$("program-dialog").hidden){$("close-program").click();return;}
  if(infoLoading){infoLoading=false;infoRequest++;return;}
@@ -985,7 +1084,7 @@ function fullDirection(k,repeat=false,fromPointer=false){
  }
 }
 document.addEventListener("keyup",event=>{
- const direction=window.RemotePolicy.directionKey(event);if(direction===fullExitKey)fullExitKey=null;if(direction==="ArrowLeft"||direction==="ArrowRight")seekHold.reset();
+ const direction=window.RemotePolicy.directionKey(event);if(direction===fullExitKey)fullExitKey=null;if(direction==="ArrowLeft"||direction==="ArrowRight"){seekHold.reset();if(state.seekPlan)flushTimestampSeek();}
  const k=String(event.key||""),ok=k==="Enter"||k==="OK"||k===" "||event.keyCode===13;
  if(pairRemoteActive()&&ok){event.preventDefault();event.stopPropagation();return;}
  if(ok&&finishOKPress()){event.preventDefault();event.stopPropagation();}
@@ -1034,7 +1133,7 @@ document.addEventListener("keydown",event=>{
 });
 $("diagnostics").onclick=()=>{
  const d=$("diagnostic-details");d.replaceChildren();
- const data=[["Версия","2.3 HTML5"],["User-Agent",navigator.userAgent],["Прозорец / екран",(window.innerWidth||"?")+"×"+(window.innerHeight||"?")+" / "+(window.screen?.width||"?")+"×"+(window.screen?.height||"?")],["Native HLS",video.canPlayType("application/vnd.apple.mpegurl")||"не"],["MSE",typeof MediaSource!=="undefined"?"да":"не"],["HLS.js",window.Hls?"зареден":"при нужда"],["Плеър",state.mode],["Етап",state.playbackStage],["Режим дистанционно",state.remote?"включен":"изключен"],["Автоматичен избор",startupMode.source],["Вход за навигация",state.lastInput||"—"],["Последна посока",state.lastDirection],["Последен бутон",state.lastKey],["Мишка",String(state.mouseMoves)+" движения"],["Последна грешка",state.playbackError]];
+ const data=[["Версия","2.4 HTML5"],["User-Agent",navigator.userAgent],["Прозорец / екран",(window.innerWidth||"?")+"×"+(window.innerHeight||"?")+" / "+(window.screen?.width||"?")+"×"+(window.screen?.height||"?")],["Native HLS",video.canPlayType("application/vnd.apple.mpegurl")||"не"],["MSE",typeof MediaSource!=="undefined"?"да":"не"],["HLS.js",window.Hls?"зареден":"при нужда"],["Плеър",state.mode],["Етап",state.playbackStage],["Режим дистанционно",state.remote?"включен":"изключен"],["Автоматичен избор",startupMode.source],["Вход за навигация",state.lastInput||"—"],["Последна посока",state.lastDirection],["Последен бутон",state.lastKey],["Мишка",String(state.mouseMoves)+" движения"],["Последна грешка",state.playbackError]];
  data.push(...provider.diagnostics().map(([path,value])=>["API · "+path,value]));
  const liveIds={"Вход за навигация":"diag-input","Последна посока":"diag-direction","Последен бутон":"diag-key","Мишка":"diag-mouse"};
  for(const [k,v] of data){const dd=el("dd","",v);if(liveIds[k])dd.id=liveIds[k];d.append(el("dt","",k),dd);}

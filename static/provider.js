@@ -166,12 +166,18 @@ function createClient({fetch:fetcher,storage,crypto:crypt,now=()=>Date.now()/100
  }
  async function stream(id,ts){const s=requireSession(),c=s.channels.find(x=>x.id===id);if(!c)throw error("Каналът не е в профила.",403);
   let params={force_https:true,preview:true};if(ts!=null){if(!/^\d{1,10}$/.test(String(ts)))throw error("Невалиден архив.");const t=Number(ts),current=now();if(t>current||t<current-MAX_DAYS*86400)throw error("Архивът е извън допустимия диапазон.",403);
-   const g=await guide(id,dateKey(t));if(!g.programs.some(p=>Math.abs(p.start-t)<1&&p.can_play_archive))throw error("Предаването не е потвърдено в архива.",403);
+   // The official web player requests arbitrary positions inside an available EPG entry.
+   // Authorize the requested second, including programmes spanning midnight.
+   const covers=p=>p.start===t||(p.start<t&&p.end>t);
+   const today=await guide(id,dateKey(t));let matches=today.programs.filter(covers);
+   if(!matches.length){const prior=new Date(t*1000);prior.setDate(prior.getDate()-1);const prev=await guide(id,dateKey(prior.getTime()/1000));matches=prev.programs.filter(covers);}
+   if(!matches.length||matches.some(p=>!p.can_play_archive))throw error("Позицията не е потвърдена в достъпния архив.",403);
    params={force_https:true,ts:t,type:"hls"};
   }
   if(active()!==s)throw error("Сесията е променена.",401);
   const raw=await request("channels/"+id+"/stream",{token:s.token,params}),o=objectWith(raw,"hls")||objectWith(raw,"url"),url=safeURL(o?.hls||o?.url);
-  if(active()!==s)throw error("Сесията е променена.",401);if(!url)throw error("Доставчикът не върна разрешен HTTPS HLS адрес.");return {url,format:"hls",archive:ts!=null};
+  if(active()!==s)throw error("Сесията е променена.",401);if(!url)throw error("Доставчикът не върна разрешен HTTPS HLS адрес.");const delay=Number(o?.stream_archive_delay??raw?.stream_archive_delay);
+  return {url,format:"hls",archive:ts!=null,...(Number.isFinite(delay)&&delay>=0&&delay<=300?{archiveDelay:delay}:{})};
  }
  async function api(path,body){if(path==="/api/status")return {paired:!!active(),connected:!!active(),epoch,hlsjs:true};
   if(path==="/api/channels"){const s=requireSession();return {channels:s.channels,categories:s.categories,demo:false,epoch};}

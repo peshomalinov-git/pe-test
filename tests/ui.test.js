@@ -46,7 +46,7 @@ const now=Math.floor(Date.now()/1000),past=now-3600;
 const dates=[];const dateKey=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
 const today=dateKey(new Date());
 const fixture=[{start:past-1800,end:past,title:"Previous programme",can_play_archive:true},{start:past,end:past+1800,title:"Past programme",can_play_archive:true},{start:past+1800,end:now-600,title:"Next programme",can_play_archive:true},{start:now-600,end:now+600,title:"Live programme",can_play_archive:true},{start:now+600,end:now+1200,title:"Future programme",can_play_archive:false}];
-let mockNow=1,pairRequests=0,restoreCalls=0,finishPair=null,connected=true,savedLogin="previous-name";
+let rejectSeek=false,mockNow=1,pairRequests=0,restoreCalls=0,finishPair=null,connected=true,savedLogin="previous-name";
 const sandbox={document,URLSearchParams,window:{RemotePolicy:policy,SeekPolicy:seekPolicy,innerWidth:1000,innerHeight:600},navigator:{userAgent:"test"},location:{search:""},localStorage:{getItem:()=>null,setItem(){}},setInterval:()=>0,setTimeout:(fn,ms)=>setTimeout(fn,ms).unref(),clearTimeout,performance:{now:()=>mockNow},queueMicrotask,console,fetch:async url=>{
  let data;
  if(url==="/api/pair"){pairRequests++;await new Promise(resolve=>{finishPair=resolve;});return {ok:false,status:403,json:async()=>({error:"Mock PIN error"})};}
@@ -57,7 +57,7 @@ const sandbox={document,URLSearchParams,window:{RemotePolicy:policy,SeekPolicy:s
   const ts=Math.floor(new Date(date+"T09:00:00").getTime()/1000);
   data={programs:date===today?fixture.map(p=>url.startsWith("/api/guide/2?")&&p.title==="Live programme"?{...p,can_play_archive:false}:p):[{start:ts,end:ts+1800,title:"Programme "+date,can_play_archive:ts<now}]};
  }
- else if(url.startsWith("/api/stream/")){streamCalls++;streams.push(url);data={format:"mp4",url:"/static/demo/test.mp4"};}
+ else if(url.startsWith("/api/stream/")){streamCalls++;streams.push(url);if(rejectSeek)throw new Error("Mock refused seek");data={format:"mp4",url:"/static/demo/test.mp4"};}
  else throw Error("Unexpected "+url);
  return {ok:true,json:async()=>data};
 }};
@@ -210,16 +210,36 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  key("ArrowDown",40);assert.equal(ids["program-dialog"].hidden,true);
  key("Enter",13);key("BrowserBack",461);assert.equal(run("state.selected"),null);assert.equal(ids["tv-menu"].hidden,false);assert.equal(connected,true);
  ids.channels.children[1].click();await flush();key("ArrowUp",38);ids["stop-stream"].click();assert.equal(run("state.selected"),null);
- // Transition to the previous entitled programme and apply the remaining offset only in a real seekable range.
+ // Programme duration is independent of the rolling 30-second media window.
  ids.channels.children[0].focus();await pause(200);pastRow().click();await flush();
- ids.video.seekable={length:1,start:()=>0,end:()=>1800};ids.video.currentTime=5;
+ ids.video.seekable={length:1,start:()=>100,end:()=>130};ids.video.currentTime=105;
  for(const fn of ids.video.handlers.loadedmetadata||[])fn();
- mockNow+=1000;key("ArrowLeft",37);await flush();
+ assert.equal(ids["watch-duration"].textContent,"30:00");
+ assert.equal(ids["watch-position"].textContent,"00:05");
+ ids.video.seekable={length:1,start:()=>130,end:()=>160};ids.video.currentTime=135;
+ for(const fn of ids.video.handlers.timeupdate||[])fn();
+ assert.equal(ids["watch-duration"].textContent,"30:00");assert.equal(ids["watch-position"].textContent,"00:35");
+ // A slider jump beyond the HLS window requests exactly the chosen timestamp.
+ ids["watch-slider"].value="900";for(const fn of ids["watch-slider"].handlers.change||[])fn();
+ await flush();assert.equal(streams.at(-1),"/api/stream/1?ts="+(past+900));
+ assert.equal(run("state.archiveTs"),past+900);assert.equal(ids["watch-position"].textContent,"15:00");
+ ids.video.seekable={length:1,start:()=>0,end:()=>30};ids.video.currentTime=10;for(const fn of ids.video.handlers.loadedmetadata||[])fn();
+ const requests=streamCalls;run("seekBy(20);seekBy(20);seekBy(60)");assert.equal(streamCalls,requests);
+ await run("flushTimestampSeek()");assert.equal(streamCalls,requests+1);assert.equal(streams.at(-1),"/api/stream/1?ts="+(past+1010));
+ // A rejected request leaves the previous media and timestamp running.
+ rejectSeek=true;const deniedLoads=mediaLoads;await run("queueTimestampSeek(state.archiveTs+200,true)");
+ assert.equal(mediaLoads,deniedLoads);assert.equal(run("state.archiveTs"),past+1010);assert.match(ids["watch-seek-note"].textContent,/Mock refused/);rejectSeek=false;
+ // A backward cross-programme jump requests the actual previous timestamp, not its start.
+ await run("choose(state.selected,state.archiveProgram,true,{force:true})");
+ ids.video.seekable={length:1,start:()=>0,end:()=>30};ids.video.currentTime=5;
+ for(const fn of ids.video.handlers.loadedmetadata||[])fn();
+ mockNow+=1000;key("ArrowLeft",37);await run("flushTimestampSeek()");
  assert.equal(run("state.archiveProgram.start"),past-1800);
- assert.equal(streams.at(-1),"/api/stream/1?ts="+(past-1800));
- ids.video.seekable={length:1,start:()=>0,end:()=>1800};ids.video.currentTime=0;
+ assert.equal(streams.at(-1),"/api/stream/1?ts="+(past-15));
+ ids.video.seekable={length:1,start:()=>0,end:()=>30};ids.video.currentTime=0;
  for(const fn of ids.video.handlers.loadedmetadata||[])fn();
- assert.equal(ids.video.currentTime,1785);
+ assert.equal(ids["watch-position"].textContent,"29:45");
+ ids.video.currentTime=15;
  // The natural end of the archive requests the next EPG entry, exactly once.
  for(const fn of ids.video.handlers.ended||[])fn();await flush();
  assert.equal(run("state.archiveProgram.start"),past);
@@ -233,6 +253,14 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  for(const fn of ids.video.handlers.ended||[])fn();await flush();
  assert.equal(run("state.archiveProgram"),null);assert.equal(streams.at(-1),"/api/stream/1");
  assert.equal(run("state.fullView"),true);
+ // Live rewind beyond the rolling window switches to an entitled archive timestamp.
+ ids.video.seekable={length:1,start:()=>100,end:()=>130};ids.video.currentTime=129;
+ for(const fn of ids.video.handlers.loadedmetadata||[])fn();
+ const rewind=Math.floor(run("playbackTimestamp()")-120);
+ await run("queueTimestampSeek("+rewind+",true)");
+ assert.equal(run("state.archiveProgram.start"),now-600);assert.equal(streams.at(-1),"/api/stream/1?ts="+rewind);
+ ids["watch-live"].click();await flush();assert.equal(run("state.archiveProgram"),null);
+ assert.equal(streams.at(-1),"/api/stream/1");
  key("ArrowUp",38);ids["stop-stream"].click();
  // Explicit sign out stops playback and returns to login with username step.
  await ids.logout.onclick();assert.equal(ids.app.hidden,true);assert.equal(ids.pairing.hidden,false);
